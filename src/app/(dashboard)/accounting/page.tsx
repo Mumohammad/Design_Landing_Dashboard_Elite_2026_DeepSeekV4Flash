@@ -1,5 +1,7 @@
 "use client"
 
+import { FinanceWorkspace, FinanceTabsList, financeTabClass } from "@/components/dashboard/finance-workspace"
+
 import { friendlyError, currentIsArabic } from "@/lib/errors/friendly"
 import Link from "next/link"
 import { LocalizedText } from "@/components/localized-text"
@@ -10,7 +12,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useActionState } from "react"
 import { createClient } from "@/lib/supabase/client"
 import { useTranslation } from "@/hooks/use-translation"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs"
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -31,7 +33,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner"
 import {
   BookOpenText, ListTree, Scale, HandCoins, Wallet, Plus, Save, X, CheckCircle2, AlertTriangle, Percent, Landmark,
   RotateCcw, Send, Check, Ban, CalendarRange, Lock, Unlock, Loader2, Users, Store, ListChecks, Zap,
-  ArrowDownLeft, ArrowUpRight, Building2, FileCheck2, KeyRound, Calculator, ChevronDown,
+  ArrowDownLeft, ArrowUpRight, Building2, FileCheck2, KeyRound, ChevronDown,
 } from "lucide-react"
 import {
   postJournalEntry,
@@ -1184,23 +1186,18 @@ function AccountingPageContent() {
     null
   )
 
-  const dialogBtn = "inline-flex h-8 items-center gap-1.5 rounded-xl bg-elite-blue-600 px-3 text-xs font-medium text-white shadow-sm transition-all hover:bg-elite-blue-700"
+  const dialogBtn = "inline-flex h-10 items-center gap-2 rounded-md bg-foreground px-4 text-sm font-medium text-background transition-colors hover:bg-foreground/85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 
   return (
-    <div className="py-4 space-y-6 page-enter">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-md text-foreground">
-            <Calculator className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">
-              {ar ? "المحاسبة والمالية" : "Accounting & Finance"}
-            </h1>
-            <p className="text-sm text-muted-foreground mt-0.5">
-              {ar ? "قيود اليومية، دليل الحسابات، الذمم، وضريبة القيمة المضافة" : "Journal entries, chart of accounts, AR/AP, and VAT"}
-            </p>
-          </div>
+    <FinanceWorkspace active="accounting">
+      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-4">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+            {ar ? "المحاسبة والمالية" : "Accounting & Finance"}
+          </h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {ar ? "قيود اليومية، دليل الحسابات، الذمم، وضريبة القيمة المضافة" : "Journal entries, chart of accounts, AR/AP, and VAT"}
+          </p>
         </div>
         {feedback && (
           <div
@@ -1340,7 +1337,7 @@ function AccountingPageContent() {
             </DialogContent>
           </Dialog>
         </div>
-      </div>
+      </header>
 
       <Dialog open={!!deleteTarget} onOpenChange={(open) => { if (!open && !busyEntryId) setDeleteTarget(null) }}>
         <DialogContent>
@@ -1366,21 +1363,21 @@ function AccountingPageContent() {
         setIsLoading(true); setLoadError(false); ledger.setSearch(""); ledger.reload()
         router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
       }}>
-        <TabsList className="flex-wrap h-auto">
-          <TabsTrigger value="journal" className="gap-2"><BookOpenText className="h-4 w-4" />{ar ? "قيود اليومية" : "Journal"}</TabsTrigger>
-          <TabsTrigger value="accounts" className="gap-2"><ListTree className="h-4 w-4" />{ar ? "دليل الحسابات" : "Accounts"}</TabsTrigger>
-          <TabsTrigger value="trial" className="gap-2"><Scale className="h-4 w-4" />{ar ? "ميزان المراجعة" : "Trial balance"}</TabsTrigger>
-          <TabsTrigger value="receivables" className="gap-2"><HandCoins className="h-4 w-4" />{ar ? "الذمم المدينة" : "Receivables"}</TabsTrigger>
-          <TabsTrigger value="payables" className="gap-2"><Wallet className="h-4 w-4" />{ar ? "الذمم الدائنة" : "Payables"}</TabsTrigger>
-          <TabsTrigger value="customers" className="gap-2"><Users className="h-4 w-4" />{ar ? "العملاء" : "Customers"}</TabsTrigger>
-          <TabsTrigger value="suppliers" className="gap-2"><Store className="h-4 w-4" />{ar ? "الموردون" : "Suppliers"}</TabsTrigger>
-          <TabsTrigger value="vat" className="gap-2"><Percent className="h-4 w-4" />{ar ? "الضريبة (VAT)" : "VAT"}</TabsTrigger>
-          <TabsTrigger value="payments" className="gap-2"><Landmark className="h-4 w-4" />{ar ? "المدفوعات والبنوك" : "Payments"}</TabsTrigger>
-          <TabsTrigger value="periods" className="gap-2"><CalendarRange className="h-4 w-4" />{ar ? "الفترات" : "Periods"}</TabsTrigger>
-          <TabsTrigger value="events" className="gap-2"><ListChecks className="h-4 w-4" />{ar ? "الأحداث" : "Events"}</TabsTrigger>
-          <TabsTrigger value="statements" className="gap-2"><BookOpenText className="h-4 w-4" />{ar ? "القوائم المالية" : "Statements"}</TabsTrigger>
-          <TabsTrigger value="zatca" className="gap-2"><FileCheck2 className="h-4 w-4" />{ar ? "الفوترة الإلكترونية (ZATCA)" : "E-invoicing (ZATCA)"}</TabsTrigger>
-        </TabsList>
+        <FinanceTabsList activeValue={tab} label={ar ? "عمليات المحاسبة" : "Accounting workflows"}>
+          <TabsTrigger value="journal" className={financeTabClass}><BookOpenText className="h-4 w-4" />{ar ? "قيود اليومية" : "Journal"}</TabsTrigger>
+          <TabsTrigger value="accounts" className={financeTabClass}><ListTree className="h-4 w-4" />{ar ? "دليل الحسابات" : "Accounts"}</TabsTrigger>
+          <TabsTrigger value="trial" className={financeTabClass}><Scale className="h-4 w-4" />{ar ? "ميزان المراجعة" : "Trial balance"}</TabsTrigger>
+          <TabsTrigger value="receivables" className={financeTabClass}><HandCoins className="h-4 w-4" />{ar ? "الذمم المدينة" : "Receivables"}</TabsTrigger>
+          <TabsTrigger value="payables" className={financeTabClass}><Wallet className="h-4 w-4" />{ar ? "الذمم الدائنة" : "Payables"}</TabsTrigger>
+          <TabsTrigger value="customers" className={financeTabClass}><Users className="h-4 w-4" />{ar ? "العملاء" : "Customers"}</TabsTrigger>
+          <TabsTrigger value="suppliers" className={financeTabClass}><Store className="h-4 w-4" />{ar ? "الموردون" : "Suppliers"}</TabsTrigger>
+          <TabsTrigger value="vat" className={financeTabClass}><Percent className="h-4 w-4" />{ar ? "الضريبة (VAT)" : "VAT"}</TabsTrigger>
+          <TabsTrigger value="payments" className={financeTabClass}><Landmark className="h-4 w-4" />{ar ? "المدفوعات والبنوك" : "Payments"}</TabsTrigger>
+          <TabsTrigger value="periods" className={financeTabClass}><CalendarRange className="h-4 w-4" />{ar ? "الفترات" : "Periods"}</TabsTrigger>
+          <TabsTrigger value="events" className={financeTabClass}><ListChecks className="h-4 w-4" />{ar ? "الأحداث" : "Events"}</TabsTrigger>
+          <TabsTrigger value="statements" className={financeTabClass}><BookOpenText className="h-4 w-4" />{ar ? "القوائم المالية" : "Statements"}</TabsTrigger>
+          <TabsTrigger value="zatca" className={financeTabClass}><FileCheck2 className="h-4 w-4" />{ar ? "الفوترة الإلكترونية (ZATCA)" : "E-invoicing (ZATCA)"}</TabsTrigger>
+        </FinanceTabsList>
 
         {ledgerTab && <LedgerToolbar journal={tab === "journal"} search={ledger.search} onSearchChange={ledger.setSearch} pagination={ledger.pagination}
           loading={isLoading || ledger.loading} error={loadError || ledger.error}
@@ -2875,6 +2872,6 @@ function AccountingPageContent() {
           </div>
         </DialogContent>
       </Dialog>
-    </div>
+    </FinanceWorkspace>
   )
 }

@@ -102,16 +102,20 @@ export default function MfaSettingsPage() {
     setError(null)
     setSuccess(null)
 
-    const result = await enrollMfa()
-
-    if (result.success && result.qrCode) {
-      setQrSvg(result.qrCode)
-      setSecret(result.secret ?? null)
-      setEnrollFactorId(result.factorId ?? null)
-    } else {
-      setError(friendlyError(result.error, currentIsArabic(), "Enrollment failed"))
+    try {
+      const result = await enrollMfa()
+      if (result.success && result.qrCode) {
+        setQrSvg(result.qrCode)
+        setSecret(result.secret ?? null)
+        setEnrollFactorId(result.factorId ?? null)
+      } else {
+        setError(friendlyError(result.error, currentIsArabic(), "Enrollment failed"))
+      }
+    } catch {
+      setError(ar ? "تعذر تأكيد بدء إعداد التحقق الثنائي." : "Could not confirm that two-factor setup started.")
+    } finally {
+      setEnrolling(false)
     }
-    setEnrolling(false)
   }
 
   async function handleVerify() {
@@ -120,19 +124,23 @@ export default function MfaSettingsPage() {
     setVerifying(true)
     setError(null)
 
-    const result = await verifyMfaCode(enrollFactorId, verifyCode)
-
-    if (result.success) {
-      setSuccess(ar ? "تم تفعيل التحقق الثنائي بنجاح" : "Two-factor authentication enabled successfully")
-      setQrSvg(null)
-      setSecret(null)
-      setEnrollFactorId(null)
-      setVerifyCode("")
-      await loadFactors()
-    } else {
-      setError(friendlyError(result.error, currentIsArabic(), "Verification failed"))
+    try {
+      const result = await verifyMfaCode(enrollFactorId, verifyCode)
+      if (result.success) {
+        setSuccess(ar ? "تم تفعيل التحقق الثنائي بنجاح" : "Two-factor authentication enabled successfully")
+        setQrSvg(null)
+        setSecret(null)
+        setEnrollFactorId(null)
+        setVerifyCode("")
+        await loadFactors()
+      } else {
+        setError(friendlyError(result.error, currentIsArabic(), "Verification failed"))
+      }
+    } catch {
+      setError(ar ? "تعذر تأكيد التحقق من الرمز." : "Could not confirm that the code was verified.")
+    } finally {
+      setVerifying(false)
     }
-    setVerifying(false)
   }
 
   async function handleUnenroll(factorId: string) {
@@ -141,13 +149,16 @@ export default function MfaSettingsPage() {
     }
 
     setError(null)
-    const result = await unenrollMfa(factorId)
-
-    if (result.success) {
-      setSuccess(ar ? "تم تعطيل التحقق الثنائي" : "Two-factor authentication disabled")
-      await loadFactors()
-    } else {
-      setError(friendlyError(result.error, currentIsArabic(), "Unenrollment failed"))
+    try {
+      const result = await unenrollMfa(factorId)
+      if (result.success) {
+        setSuccess(ar ? "تم تعطيل التحقق الثنائي" : "Two-factor authentication disabled")
+        await loadFactors()
+      } else {
+        setError(friendlyError(result.error, currentIsArabic(), "Unenrollment failed"))
+      }
+    } catch {
+      setError(ar ? "تعذر تأكيد تعطيل التحقق الثنائي." : "Could not confirm that two-factor authentication was disabled.")
     }
   }
 

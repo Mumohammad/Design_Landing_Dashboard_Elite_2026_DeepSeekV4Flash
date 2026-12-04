@@ -71,7 +71,7 @@ function KpiCard({ label, value }: KpiCardData) {
   return (
     <div className="min-w-0 bg-card px-5 py-4">
       <span className="text-sm text-muted-foreground"><LocalizedText text={label} /></span>
-      <div data-testid="module-kpi-value" className="mt-2 text-2xl font-medium tabular-nums text-foreground">
+      <div data-testid="module-kpi-value" data-slot="module-kpi-value" className="mt-2 text-2xl font-medium tabular-nums text-foreground">
         {value}
       </div>
     </div>

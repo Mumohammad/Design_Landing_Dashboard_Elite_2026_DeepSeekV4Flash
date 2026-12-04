@@ -130,8 +130,8 @@ export async function verifyPlatformAdminUsers(page, admin, tenantId, appUrl, ac
     creationPayload = payload
     reservationInput = { p_request_id: requestId, p_tenant_id: targetTenantId, p_email: memberEmail, p_role: payload.role, p_full_name: payload.full_name }
   }
-  const api = (method, data, authenticated = true) => {
-    const forward = payload => verificationRequest(page.request, endpoint, { method, headers: authenticated ? { Authorization: authorization } : {}, ...(payload ? { data: payload } : {}) }, appUrl)
+  const api = (method, data, authenticated = true, maxRetries = 0) => {
+    const forward = payload => verificationRequest(page.request, endpoint, { method, maxRetries, headers: authenticated ? { Authorization: authorization } : {}, ...(payload ? { data: payload } : {}) }, appUrl)
     if (method === "GET") return forward(data)
     // APIRequestContext traffic bypasses page.route, so it has its own preflight.
     const intent = method === "POST" ? { method } : apiOperations.find(operation => operation.method === method && samePayload(data, operation.payload))
@@ -339,8 +339,13 @@ export async function verifyPlatformAdminUsers(page, admin, tenantId, appUrl, ac
     const history = await synchronized(memberId, "supervisor")
     requireProof(history.length === 2 && history.filter(row => row.revoked_at).length === 1, "Global role reassignment history missing")
     const auditCount = (await audits(memberId)).length
-    const stale = await api("PATCH", { user_id: memberId, expected_version: String(beforeRole.version), status: "inactive", reason: "Synthetic stale global status attempt" })
-    requireProof(stale.status() === 409 && (await read(memberId)).status === "active" && (await audits(memberId)).length === auditCount, "Stale platform request changed state or audit")
+    stage = "confirmed stale-version denial"
+    // This exact version is already obsolete, so one connection-reset retry
+    // can collect the conflict response without retrying a valid mutation.
+    const stale = await api("PATCH", { user_id: memberId, expected_version: String(beforeRole.version), status: "inactive", reason: "Synthetic stale global status attempt" }, true, 1)
+    requireProof(stale.status() === 409 && (await stale.json()).error === "This record changed. Reload before saving.", "Expected stale-version conflict was not returned")
+    const afterStale = await read(memberId)
+    requireProof(afterStale.status === current.status && afterStale.role === current.role && String(afterStale.version) === String(current.version) && (await audits(memberId)).length === auditCount, "Stale platform request changed state or audit")
     await openUsers()
     await expect(rowFor(memberId).getByRole("combobox")).toHaveValue("supervisor")
 
@@ -371,7 +376,7 @@ export async function verifyPlatformAdminUsers(page, admin, tenantId, appUrl, ac
     if (blockedMutationError) throw blockedMutationError
   } catch (error) {
     failed = true
-    console.error(JSON.stringify({check:"platform user acceptance",stage,errorType:error.name,operation:/expect\(locator\)\.[A-Za-z]+/.exec(error.message)?.[0],callsite:/verify-platform-admin-users\.mjs:(\d+):(\d+)/.exec(error.stack)?.slice(1)}))
+    console.error(JSON.stringify({check:"platform user acceptance",stage,errorType:error.name,transportFailure:error.transportFailure,operation:/expect\(locator\)\.[A-Za-z]+/.exec(error.message)?.[0],callsite:/verify-platform-admin-users\.mjs:(\d+):(\d+)/.exec(error.stack)?.slice(1)}))
     const failure = Error("Platform user acceptance failed: " + stage)
     failure.verificationStage = stage
     throw failure

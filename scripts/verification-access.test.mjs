@@ -166,3 +166,19 @@ test('protected document redirect budget is bounded per frame and resets on term
  const a=access(),frame={};for(let i=0;i<8;i++)await a.routeContinue(documentRoute({frame}).route);const blocked=documentRoute({frame});await assert.rejects(()=>a.routeContinue(blocked.route),VerificationAccessError);assert.equal(blocked.observed.aborted,1);
  const terminal=documentRoute({frame,status:200});await a.routeContinue(terminal.route);assert.equal(terminal.observed.fulfilled.response,terminal.response);await a.routeContinue(documentRoute({frame}).route)
 })
+
+test('labels a failed API transport without exposing its raw error', async () => {
+  const raw = "fabricated Authorization header and request details"
+  const request = access().request
+  const context = {
+    async fetch() {
+      throw new Error(raw, {cause: {code: 'ECONNRESET'}})
+    },
+  }
+  await assert.rejects(request(context, app + '/api/test'), error =>
+    error instanceof VerificationAccessError &&
+    error.transportFailure === 'connection' &&
+    !String(error.stack).includes(raw) &&
+    error.cause === undefined
+  )
+})

@@ -27,7 +27,13 @@ export async function verifyAccountingMasters(page,admin,tenantId,appUrl){
  const read=async(table,where,columns='*')=>{let query=admin.from(table).select(columns).eq('tenant_id',tenantId);for(const[key,value]of Object.entries(where))query=query.eq(key,value);const result=await query.single();if(result.error)throw Error('Owned master read failed: '+table);return result.data}
  const count=async(table,where={})=>{let query=admin.from(table).select('id',{count:'exact',head:true}).eq('tenant_id',tenantId);for(const[key,value]of Object.entries(where))query=query.eq(key,value);const result=await query;if(result.error||result.count===null)throw Error('Owned master count failed');return result.count}
  const seed=async(table,rows)=>{const saved=[];for(let n=0;n<rows.length;n+=100){const batch=rows.slice(n,n+100),result=await admin.from(table).insert(batch).select('id');if(result.error||result.data?.length!==batch.length)throw Error('Synthetic master seed failed');saved.push(...result.data.map(row=>row.id))}return saved}
- const go=async(tab,lang='en',target=page)=>{await target.goto(appUrl+'/accounting?lang='+lang);await target.getByRole('tab',{name:tab,exact:true}).click();return target.getByTestId(tab==='Customers'||tab==='العملاء'?'customers-master':tab==='Suppliers'||tab==='الموردون'?'suppliers-master':'accounts-master')}
+ const go=async(tab,lang='en',target=page)=>{
+  await target.goto(appUrl+'/accounting?lang='+lang,{waitUntil:'domcontentloaded'})
+  await target.getByRole('tab',{name:tab,exact:true}).click()
+  const master=target.getByTestId(tab==='Customers'||tab==='العملاء'?'customers-master':tab==='Suppliers'||tab==='الموردون'?'suppliers-master':'accounts-master')
+  await expect(master).toBeVisible()
+  return master
+ }
  const search=master=>master.getByRole('textbox',{name:/^(Search code, name, phone or email|Search account code or name|ابحث بالرمز أو الاسم أو الهاتف أو البريد|ابحث برمز الحساب أو الاسم)$/,exact:true})
  const row=(master,text)=>master.locator('tbody tr').filter({hasText:text})
  const save=dialog=>dialog.getByRole('button',{name:/^(Save|حفظ)$/,exact:true}).click()
@@ -57,18 +63,23 @@ export async function verifyAccountingMasters(page,admin,tenantId,appUrl){
   for(let n=0;n<300;n+=100)if((await admin.from('customers').update({address:null}).eq('tenant_id',tenantId).in('id',customerIds.slice(n,n+100))).error)throw Error('Owned export-size fixture restore failed')
   stage='customer and supplier real CRUD, reviewed stale denial, response-loss replay'
   for(const[kind,tab,label]of [['customers','Customers','customer'],['suppliers','Suppliers','supplier']]){
+   stage='open '+label+' master for CRUD'
    master=await go(tab);const code=(kind==='customers'?'C':'S')+tag+'UI',english='UI '+label+' '+tag
+   stage='create '+label+' and verify save replay'
    await master.getByRole('button',{name:'Add '+label,exact:true}).click();let dialog=page.getByRole('dialog',{name:'Add '+label,exact:true})
    await dialog.locator('#party-code').fill(code);await dialog.locator('#party-ar').fill('سجل اختبار '+label);await dialog.locator('#party-en').fill(english);await dialog.locator('#party-limit').fill('77.77')
    let transport;if(kind==='customers'){transport=await loss(english);await save(dialog);await expect(dialog.getByRole('alert')).toContainText('Retry with unchanged details');expect(await count(kind,{[kind==='customers'?'customer_code':'supplier_code']:code})).toBe(1)}
    await save(dialog);await expect(dialog).toBeHidden();if(transport){transport.assert();await transport.close()}
    const record=await read(kind,{[kind==='customers'?'customer_code':'supplier_code']:code});expect(minor(record.credit_limit)).toBe(7777n)
    await search(master).fill(code);await expect(row(master,code)).toHaveCount(1);await expect(row(master,code).getByTestId('party-primary-name')).toHaveText(english)
-   let stale;if(kind==='customers'){stale=await page.context().newPage();tabs.push(stale);const other=await go(tab,'en',stale);await search(other).fill(code);await row(other,code).getByRole('button',{name:'Edit',exact:true}).click()}
+   stage='review and edit '+label
+   let stale;if(kind==='customers'){stage='open customer master in a second tab for stale review';stale=await page.context().newPage();tabs.push(stale);const other=await go(tab,'en',stale);await search(other).fill(code);await row(other,code).getByRole('button',{name:'Edit',exact:true}).click();stage='edit customer and reject stale review'}
    await row(master,code).getByRole('button',{name:'Edit',exact:true}).click();dialog=page.getByRole('dialog',{name:'Edit '+label,exact:true});await dialog.locator('#party-en').fill(english+' edited');await save(dialog);await expect(dialog).toBeHidden();expect((await read(kind,{id:record.id})).name_en).toBe(english+' edited')
    if(stale){const review=stale.getByRole('dialog');await review.locator('#party-en').fill('Stale change '+tag);await save(review);await expect(review.getByRole('alert')).toBeVisible();expect((await read(kind,{id:record.id})).name_en).toBe(english+' edited');await stale.close()}
+   stage='deactivate and reactivate '+label
    await row(master,code).getByRole('button',{name:'Deactivate',exact:true}).click();await expect(row(master,code).getByRole('button',{name:'Activate',exact:true})).toBeVisible();expect((await read(kind,{id:record.id})).is_active).toBe(false)
    await row(master,code).getByRole('button',{name:'Activate',exact:true}).click();await expect(row(master,code).getByRole('button',{name:'Deactivate',exact:true})).toBeVisible();expect((await read(kind,{id:record.id})).is_active).toBe(true)
+   stage='archive '+label+' and verify audit'
    await row(master,code).getByRole('button',{name:'Archive',exact:true}).click();dialog=page.getByRole('dialog',{name:'Archive record',exact:true});await dialog.getByRole('button',{name:'Archive',exact:true}).click();await expect(dialog).toBeHidden();await expect(master.getByTestId('module-empty-state')).toBeVisible();expect((await read(kind,{id:record.id})).deleted_at).toBeTruthy()
    const audit=await admin.from('audit_log').select('id').eq('tenant_id',tenantId).eq('entity_id',record.id);if(audit.error||audit.data.length!==5)throw Error('Master CRUD audit was missing or duplicated')
   }

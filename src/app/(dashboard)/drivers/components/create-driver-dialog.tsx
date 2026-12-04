@@ -393,7 +393,6 @@ export function CreateDriverDialog({
       setPlatformRows([{ code: "hungerstation", riderId: "" }])
       pickPhoto(null)
       onOpenChange(false)
-      router.refresh()
       if (result.id) router.push(`/drivers/${result.id}`)
     } else {
       toast.error(driverErrorMessage(result.error, isAr, isAr ? "حدث خطأ" : "Something went wrong"))

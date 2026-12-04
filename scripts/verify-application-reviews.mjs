@@ -60,7 +60,9 @@ export async function verifyApplicationReviews(page,admin,tenantId,appUrl){
   await reason.fill('Approved current synthetic identity evidence');await write(page.getByRole('button',{name:'Approve',exact:true}))
   await expect(page.getByRole('button',{name:'Archive application',exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Reject',exact:true})).toHaveCount(0)
   const approvalToast=page.locator('[data-sonner-toast]').filter({hasText:'Application approved'})
-  await expect(approvalToast).toBeVisible();await approvalToast.hover()
+  await expect(approvalToast).toBeVisible()
+  await expect(approvalToast).toHaveAttribute('data-y-position','top')
+  await approvalToast.hover()
   const approved=await current(ids[0]);if(approved.status!=='approved'||approved.workflow_version!==5||approved.review_note!=='Approved current synthetic identity evidence')throw Error('Final approval evidence differs')
   stage='archive visibility and preserved final evidence'
   await reason.fill('Archive completed synthetic review')
@@ -68,7 +70,13 @@ export async function verifyApplicationReviews(page,admin,tenantId,appUrl){
   await archiveButton.scrollIntoViewIfNeeded()
   await expect(approvalToast).toBeVisible()
   await expect.poll(()=>archiveButton.evaluate(button=>{const r=button.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return !!hit&&button.contains(hit)})).toBe(true)
+  stage='archive mutation persistence'
   await write(archiveButton)
+  await expect.poll(async()=>{
+   const archived=await current(ids[0])
+   return archived.status==='approved'&&archived.workflow_version===6&&!!archived.archived_at&&archived.review_note===approved.review_note&&archived.reviewed_by===approved.reviewed_by
+  }).toBe(true)
+  stage='archive control refresh'
   await expect(page.getByRole('button',{name:'Restore to list',exact:true})).toBeVisible()
   await page.setViewportSize({width:1440,height:1000})
   await page.goto(appUrl+'/applications?lang=en');await page.getByRole('checkbox',{name:'Archived history',exact:true}).check()

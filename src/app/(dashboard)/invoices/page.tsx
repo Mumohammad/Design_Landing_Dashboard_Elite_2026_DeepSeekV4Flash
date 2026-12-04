@@ -1,14 +1,15 @@
 "use client"
 
+import { FinanceWorkspace, FinanceTabsList, financeTabClass } from "@/components/dashboard/finance-workspace"
+
 import { useEffect, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useTranslation } from "@/hooks/use-translation"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs"
 import { EnterpriseModulePage, type KpiCardData, type TableColumn } from "@/components/dashboard/enterprise-module-page"
 import { FileText, Clock, CheckCircle2, AlertTriangle, ReceiptText, ArrowUpRight } from "lucide-react"
 import { InvoicesManager } from "./components/invoices-manager"
-import { ScrollReveal } from "@/components/ui/scroll-reveal"
 import { listPlatformPayments, type PlatformPaymentListRow as PaymentRow } from "@/lib/platforms-module/payment-queries"
 
 const STATUS_META: Record<string, { ar: string; en: string; className: string }> = {
@@ -127,42 +128,38 @@ export default function InvoicesPage() {
   const [tab, setTab] = useState("invoices")
 
   return (
-    <div className="px-4 lg:px-6 py-4 space-y-6 page-enter">
-      <ScrollReveal disabled direction="fade" duration={400}>
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">
+    <FinanceWorkspace active="invoices">
+      <header className="border-b border-border pb-4">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+          {ar ? "الفواتير" : "Invoices"}
+        </h1>
+        <p className="text-sm text-muted-foreground mt-1">
+          {ar
+            ? "محرك الفواتير: مسودة ← صادرة ← معتمدة، مع الإشعارات الدائنة والمدينة وتسوية مدفوعات المنصات"
+            : "Manage customer and supplier invoices and reconcile platform payments."}
+        </p>
+      </header>
+
+      <Tabs dir={ar ? "rtl" : "ltr"} value={tab} onValueChange={setTab}>
+        <FinanceTabsList activeValue={tab} label={ar ? "عمليات الفوترة" : "Invoice workflows"}>
+          <TabsTrigger value="invoices" className={financeTabClass}>
+            <ReceiptText className="h-4 w-4" />
             {ar ? "الفواتير" : "Invoices"}
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            {ar
-              ? "محرك الفواتير: مسودة ← صادرة ← معتمدة، مع الإشعارات الدائنة والمدينة وتسوية مدفوعات المنصات"
-              : "Manage customer and supplier invoices and reconcile platform payments."}
-          </p>
-        </div>
-      </ScrollReveal>
+          </TabsTrigger>
+          <TabsTrigger value="platforms" className={financeTabClass}>
+            <FileText className="h-4 w-4" />
+            {ar ? "تسوية المنصات" : "Platform payments"}
+          </TabsTrigger>
+        </FinanceTabsList>
 
-      <ScrollReveal disabled direction="up" delay={60} duration={400}>
-        <Tabs value={tab} onValueChange={setTab}>
-          <TabsList className="flex-wrap">
-            <TabsTrigger value="invoices" className="gap-2">
-              <ReceiptText className="h-4 w-4" />
-              {ar ? "الفواتير" : "Invoices"}
-            </TabsTrigger>
-            <TabsTrigger value="platforms" className="gap-2">
-              <FileText className="h-4 w-4" />
-              {ar ? "تسوية المنصات" : "Platform payments"}
-            </TabsTrigger>
-          </TabsList>
+        <TabsContent value="invoices" className="mt-4">
+          <InvoicesManager />
+        </TabsContent>
 
-          <TabsContent value="invoices" className="mt-4">
-            <InvoicesManager />
-          </TabsContent>
-
-          <TabsContent value="platforms" className="mt-4">
-            <PlatformPaymentsTab />
-          </TabsContent>
-        </Tabs>
-      </ScrollReveal>
-    </div>
+        <TabsContent value="platforms" className="mt-4">
+          <PlatformPaymentsTab />
+        </TabsContent>
+      </Tabs>
+    </FinanceWorkspace>
   )
 }

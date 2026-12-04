@@ -8,6 +8,18 @@ export class VerificationAccessError extends Error {
   constructor(message) { super(message); this.name = 'VerificationAccessError' }
 }
 const fail = message => { throw new VerificationAccessError(message) }
+function requestFailure(message, error) {
+  if (error instanceof VerificationAccessError) throw error
+  const code = error?.cause?.code ?? error?.code
+  const reason = error?.name === 'TimeoutError' || ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT'].includes(code) ? 'timeout'
+    : ['ENOTFOUND', 'EAI_AGAIN'].includes(code) ? 'dns'
+    : ['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'UND_ERR_SOCKET'].includes(code) ? 'connection'
+    : error?.name === 'AbortError' ? 'aborted'
+    : 'unclassified'
+  const failure = new VerificationAccessError(message)
+  failure.transportFailure = reason
+  throw failure
+}
 const loopback = host => ['localhost', '127.0.0.1', '[::1]'].includes(host)
 
 /** Credential-free, immutable preview origin; existing staging/CSP/commit guards still apply. */
@@ -95,20 +107,20 @@ export function createVerificationAccess(appUrl, { env = process.env, fetchImpl 
     const headers = new Headers(input instanceof Request ? input.headers : undefined)
     new Headers(options.headers).forEach((value, name) => headers.set(name, value))
     try { return await fetchImpl(input instanceof Request ? input : url, { ...options, headers: await headersFor(url, headers), redirect: 'manual' }) }
-    catch (error) { if (error instanceof VerificationAccessError) throw error; fail('Verification HTTP request failed; response not confirmed') }
+    catch (error) { requestFailure('Verification HTTP request failed; response not confirmed', error) }
   }
 
   async function request(context, url, options = {}) {
     const target = new URL(url, origin).href
     try { return await context.fetch(target, { ...options, headers: await headersFor(target, options.headers), maxRedirects: 0 }) }
-    catch (error) { if (error instanceof VerificationAccessError) throw error; fail('Verification API request failed; response not confirmed') }
+    catch (error) { requestFailure('Verification API request failed; response not confirmed', error) }
   }
 
   async function routeFetch(route, options = {}) {
     const incoming = route.request()
     const url = options.url ?? incoming.url()
     try { return await route.fetch({ ...options, headers: await headersFor(url, options.headers ?? incoming.headers()), maxRedirects: 0 }) }
-    catch (error) { if (error instanceof VerificationAccessError) throw error; fail('Verification route forwarding failed; response not confirmed') }
+    catch (error) { requestFailure('Verification route forwarding failed; response not confirmed', error) }
   }
 
   async function routeContinue(route, options = {}) {

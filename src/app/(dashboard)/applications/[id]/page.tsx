@@ -170,30 +170,33 @@ export default function ApplicationDetailPage() {
       if (!id) return
       setIsLoading(true)
       setError(null)
-      const supabase = createClient()
+      try {
+        const supabase = createClient()
+        const [appRes, docRes] = await Promise.all([
+          supabase
+            .from("driver_applications")
+            .select("*")
+            .eq("id", id)
+            .maybeSingle(),
+          supabase
+            .from("driver_application_documents")
+            .select("*")
+            .eq("application_id", id)
+            .order("uploaded_at", { ascending: true }),
+        ])
 
-      const [appRes, docRes] = await Promise.all([
-        supabase
-          .from("driver_applications")
-          .select("*")
-          .eq("id", id)
-          .maybeSingle(),
-        supabase
-          .from("driver_application_documents")
-          .select("*")
-          .eq("application_id", id)
-          .order("uploaded_at", { ascending: true }),
-      ])
-
-      if (cancelled) return
-      if (appRes.error || docRes.error) {
+        if (appRes.error || docRes.error) throw new Error("Application read failed")
+        if (cancelled) return
+        setApp((appRes.data as DriverApplication | null) ?? null)
+        setDocuments((docRes.data as DriverApplicationDocument[] | null) ?? [])
+      } catch {
+        if (cancelled) return
         setError("Unable to load application details or documents")
         setApp(null)
-      } else {
-        setApp((appRes.data as DriverApplication | null) ?? null)
+        setDocuments([])
+      } finally {
+        if (!cancelled) setIsLoading(false)
       }
-      setDocuments((docRes.data as DriverApplicationDocument[] | null) ?? [])
-      setIsLoading(false)
     }
     void load()
     return () => {
@@ -202,13 +205,21 @@ export default function ApplicationDetailPage() {
   }, [id, reloadKey])
 
   const handleReview = async (status: "under_review"|"approved"|"rejected"|"withdraw"|"archive"|"restore") => {
-    if (!app || busy) return
+    if (!app || busy || isLoading) return
+    const toastOptions = { position: isAr ? "top-left" : "top-right" } as const
     setBusy(status)
-    let result
-    try{result=await mutateApplicationReview({applicationId:app.id,expectedVersion:app.workflow_version,action:status,reason:note})}
-    catch{toast.error(isAr ? "تعذر تأكيد الإجراء. أعد تحميل الطلب قبل المحاولة مجدداً." : "Unable to confirm the action. Reload before retrying.");return}
-    finally{setBusy(null)}
-    if (result.success) {
+    try {
+      const result = await mutateApplicationReview({
+        applicationId: app.id,
+        expectedVersion: app.workflow_version,
+        action: status,
+        reason: note,
+      })
+      if (!result.success) {
+        toast.error((isAr ? result.errorAr : result.error) || t.common.error, toastOptions)
+        return
+      }
+
       toast.success(
         isAr
           ? status === "approved"
@@ -220,12 +231,23 @@ export default function ApplicationDetailPage() {
             ? "Application approved"
             : status === "rejected"
               ? "Application rejected"
-              : "Application status updated"
+              : "Application status updated",
+        toastOptions,
       )
       setNote("")
+      setIsLoading(true)
       setReloadKey((k) => k + 1)
-    } else {
-      toast.error((isAr ? result.errorAr : result.error) || t.common.error)
+    } catch {
+      toast.error(
+        isAr
+          ? "تعذر تأكيد الإجراء. جارٍ إعادة تحميل الطلب."
+          : "Unable to confirm the action. Reloading the application.",
+        toastOptions,
+      )
+      setIsLoading(true)
+      setReloadKey((k) => k + 1)
+    } finally {
+      setBusy(null)
     }
   }
 

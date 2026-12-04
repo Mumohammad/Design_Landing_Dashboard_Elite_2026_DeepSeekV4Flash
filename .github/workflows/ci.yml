@@ -221,7 +221,8 @@ jobs:
 
     - name: Apply migrations + seed
       run: |
-        supabase db reset 2>&1 | tail -15
+        set -o pipefail
+        supabase db reset --local 2>&1 | tail -15
         echo "✅ All migrations + seed data applied"
 
     - name: Install pgTAP extension
@@ -253,29 +254,32 @@ jobs:
           echo "▶ Running: $filename"
           echo "───────────────────────────────────────────────────────"
 
-          # --single-transaction: SET LOCAL ROLE and request.jwt.claims must
-          # persist across statements (in autocommit each statement is its
-          # own transaction, so role/JWT context would evaporate and every
-          # anon/authenticated assertion would run as superuser).
-          # -tA: emit bare TAP lines — in psql's default table format the
-          # plan/`not ok` lines are wrapped in table borders and unparseable.
-          OUTPUT=$(psql "postgresql://postgres:postgres@127.0.0.1:58322/postgres" -tA --single-transaction -f "$test_file" 2>&1)
-          EXIT_CODE=$?
+          # Keep SET LOCAL ROLE and JWT claims in one transaction, then
+          # roll back fixtures even when the suite has no explicit ROLLBACK.
+          # -tA emits bare TAP lines without psql's table borders.
+          EXIT_CODE=0
+          OUTPUT=$(psql "postgresql://postgres:postgres@127.0.0.1:58322/postgres" -tA -v ON_ERROR_STOP=1 -c BEGIN -f "$test_file" -c ROLLBACK 2>&1) || EXIT_CODE=$?
 
-          # A file only counts as passed when it: exited 0, emitted a TAP plan
-          # (1..N — proves pgTAP is actually installed and the suite started),
-          # printed zero `not ok` lines, and produced no psql ERROR lines.
-          # (Audit 2026-09-23: files that aborted before the plan were counted
-          # as "✅ completed", masking a broken gate for the whole suite.)
-          TESTS_RUN=$(echo "$OUTPUT" | grep -oE '^1\.\.[0-9]+' | head -1 | sed -E 's/^1\.\.([0-9]+)/\1/')
-          FAILURES=$(echo "$OUTPUT" | grep -c '^not ok' || true)
-          PSQL_ERRORS=$(echo "$OUTPUT" | grep -cE '^psql:.*ERROR|^ERROR' || true)
+          # pgTAP may print the plan either before the assertions or at finish().
+          # Require one nonempty plan and a complete, sequential assertion series.
+          TAP_EXIT=0
+          TESTS_RUN=$(printf '%s\n' "$OUTPUT" | awk '
+            /^1\.\.[0-9]+([[:space:]]|$)/ { plans++; planned = substr($1, 4) + 0 }
+            /^(not )?ok [0-9]+([[:space:]]|$)/ {
+              assertions++
+              number = ($1 == "not" ? $3 : $2)
+              if (number != assertions || $1 == "not") invalid = 1
+            }
+            END {
+              if (plans != 1 || planned < 1 || assertions != planned || invalid) exit 1
+              print assertions
+            }
+          ') || TAP_EXIT=$?
 
-          if [ "$EXIT_CODE" -ne 0 ] || [ -z "$TESTS_RUN" ] || [ "$FAILURES" -gt 0 ] || [ "$PSQL_ERRORS" -gt 0 ]; then
-            TOTAL=$((TOTAL + ${TESTS_RUN:-1}))
+          if [ "$EXIT_CODE" -ne 0 ] || [ "$TAP_EXIT" -ne 0 ]; then
             FAILED=$((FAILED + 1))
-            echo " ❌ $filename — exit=$EXIT_CODE plan=${TESTS_RUN:-none} not_ok=$FAILURES psql_errors=$PSQL_ERRORS"
-            echo "$OUTPUT" | grep -E '^not ok|^psql:.*ERROR|^ERROR' | head -8
+            echo " ❌ $filename — psql exit=$EXIT_CODE, TAP validation exit=$TAP_EXIT"
+            printf '%s\n' "$OUTPUT" | awk '/^not ok|^psql:.*ERROR|^ERROR|^#|^1\.\./ { if (++lines <= 8) print }'
           else
             TOTAL=$((TOTAL + TESTS_RUN))
             PASSED=$((PASSED + TESTS_RUN))
@@ -288,8 +292,8 @@ jobs:
         echo " pgTAP Results: $PASSED/$TOTAL passed, $FAILED failed"
         echo "═══════════════════════════════════════════════════════════"
 
-        if [ "$FAILED" -gt 0 ]; then
-          echo "❌ Some pgTAP tests failed"
+        if [ "$FAILED" -gt 0 ] || [ "$TOTAL" -eq 0 ]; then
+          echo "❌ pgTAP failed or ran no assertions"
           exit 1
         else
           echo "✅ All pgTAP tests passed"

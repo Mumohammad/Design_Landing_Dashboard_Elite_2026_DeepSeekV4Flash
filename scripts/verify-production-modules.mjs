@@ -121,8 +121,13 @@ try {
   stage = "persisted MFA state"
   const profile = await admin.from("users").select("two_factor_enabled")
     .eq("auth_user_id", owner.data.user.id).single()
-  if (profile.error || profile.data.two_factor_enabled !== true || pageErrors !== 0) {
-    throw new Error("Persisted MFA state or browser runtime check failed")
+  if (profile.error || profile.data?.two_factor_enabled !== true) {
+    throw new Error("Persisted MFA state check failed")
+  }
+  stage = "post-enrollment browser runtime"
+  if (pageErrors !== 0) {
+    console.error(JSON.stringify({ check: "browser runtime classifications", pageErrors, pageErrorKinds }))
+    throw new Error("Browser runtime check failed after MFA enrollment")
   }
   if(moduleGroup === "masters") {
     stage="accounting master complete CRUD, atomic receipts and global pages"
