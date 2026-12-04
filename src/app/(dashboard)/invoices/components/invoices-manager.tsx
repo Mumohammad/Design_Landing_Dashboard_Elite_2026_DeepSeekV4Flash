@@ -568,6 +568,19 @@ export function InvoicesManager() {
     setPrintPreview(null)
   }
 
+  function openPdfForPrinting() {
+    if (!printPreview) return
+    const url = URL.createObjectURL(printPreview.blob)
+    const link = document.createElement("a")
+    link.href = url
+    link.target = "_blank"
+    link.rel = "noopener noreferrer"
+    document.body.append(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  }
+
   async function handlePrint(target: PrintTarget, mode: "preview" | "download", bank = printBank) {
     setPrintingId(target.id)
     setPrintError("")
@@ -840,9 +853,13 @@ export function InvoicesManager() {
             {ar ? "تنزيل PDF" : "Download PDF"}
           </Button>
           <Button variant="outline" disabled={!!printingId} onClick={() => { setPrintPreview(null); if (printTarget) void handlePrint(printTarget, "preview") }}>
-            {printingId ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
+            {printingId ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
             {ar ? "معاينة PDF" : "Preview PDF"}
           </Button>
+          {printPreview && <Button variant="outline" onClick={openPdfForPrinting}>
+            <Printer className="h-4 w-4" />
+            {ar ? "افتح PDF للطباعة" : "Open PDF to print"}
+          </Button>}
           </div>
           {printPreview && <InvoicePdfPreview blob={printPreview.blob} ar={ar} />}
         </DialogContent>

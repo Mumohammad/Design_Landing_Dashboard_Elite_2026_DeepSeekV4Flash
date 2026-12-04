@@ -5,10 +5,10 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { LanguageToggle } from '@/components/language-toggle';
 import { useTranslation } from '@/hooks/use-translation';
-import { REDIRECTS, withLocale } from '@/lib/redirects';
+import { withLocale } from '@/lib/redirects';
 
 const platformLinks = [{ href: '#driver360', label: 'السائقون' }, { href: '#fleet', label: 'الأسطول' }, { href: '#payroll', label: 'الرواتب' }, { href: '#operations', label: 'العمليات' }, { href: '#reports', label: 'التقارير' }]
-const companyLinks = [{ href: '/platform', label: 'المنصة' }, { href: '/platform/register', label: 'سجّل شركتك' }, { href: REDIRECTS.signInUrl, label: 'تسجيل الدخول' }]
+const companyLinks = [{ href: '/platform', label: 'المنصة' }, { href: '/platform/register', label: 'سجّل شركتك' }]
 const resourceLinks = [{ href: '/help', label: 'المساعدة والدعم' }, { href: '#faq', label: 'الأسئلة الشائعة' }, { href: '#driver-applications', label: 'تسجيل السائقين' }]
 const legalLinks = [{ href: '/privacy', label: 'سياسة الخصوصية' }, { href: '/terms', label: 'شروط الخدمة' }]
 

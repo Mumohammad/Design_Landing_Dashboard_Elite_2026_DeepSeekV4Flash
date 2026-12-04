@@ -76,6 +76,40 @@ export async function verifyInvoiceCrud(page, admin, tenantId, appUrl) {
     await dialog.getByRole('button',{name:/^Download PDF$|^تنزيل PDF$/}).click()
     await expect(dialog.getByRole('alert')).toContainText('Synthetic PDF unavailable')
     await page.unroute(endpoint, unavailable)
+    await dialog.getByRole('button',{name:/^Preview PDF$|^معاينة PDF$/}).click()
+    await expect(dialog.getByRole('img',{name:/Invoice page 1 of 1|صفحة الفاتورة 1 من 1/})).toBeVisible()
+    await page.evaluate(() => {
+      window.invoicePrintProbe = new Promise(resolve => {
+        const createObjectURL = URL.createObjectURL
+        const urls = new Map()
+        URL.createObjectURL = blob => {
+          const url = createObjectURL.call(URL, blob)
+          urls.set(url, blob)
+          return url
+        }
+        const finish = value => {
+          document.removeEventListener('click', inspect)
+          URL.createObjectURL = createObjectURL
+          window.clearTimeout(timeout)
+          resolve(value)
+        }
+        const inspect = event => {
+          const link = event.target instanceof HTMLAnchorElement ? event.target : null
+          const blob = link && urls.get(link.href)
+          if (!blob || link.target !== '_blank') return
+          event.preventDefault()
+          void blob.arrayBuffer().then(async bytes => {
+            const digest = await crypto.subtle.digest('SHA-256', bytes)
+            finish(Array.from(new Uint8Array(digest), octet => octet.toString(16).padStart(2, '0')).join(''))
+          }).catch(() => finish(null))
+        }
+        const timeout = window.setTimeout(() => finish(null), 15_000)
+        document.addEventListener('click', inspect)
+      })
+    })
+    await dialog.getByRole('button',{name:/^Open PDF to print$|^افتح PDF للطباعة$/}).click()
+    const printHash = await page.evaluate(() => window.invoicePrintProbe)
+    if (!printHash) throw Error('Invoice print did not open the generated PDF')
     const downloading = page.waitForEvent('download')
     await dialog.getByRole('button',{name:/^Download PDF$|^تنزيل PDF$/}).click()
     const download = await downloading
@@ -93,6 +127,7 @@ export async function verifyInvoiceCrud(page, admin, tenantId, appUrl) {
     await task.destroy()
     const generated=await admin.from('generated_documents').select('generated_data,file_url').eq('tenant_id',tenantId).eq('invoice_id',created.data.id).is('deleted_at',null).single()
     const hash=createHash('sha256').update(bytes).digest('hex')
+    if (printHash !== hash) throw Error('Printed and downloaded invoice bytes differ')
     if(generated.error||generated.data.generated_data.file_format!=='pdf'||generated.data.generated_data.pdf_sha256!==hash||!generated.data.file_url) throw Error('Stored PDF evidence mismatch')
     if(generated.data.generated_data.layout_version!=='reference-letter-2') throw Error('Stored PDF uses an outdated invoice layout')
     if(new URL(admin.supabaseUrl).origin==='https://viowrovartosrkqukjxy.supabase.co'&&generated.data.generated_data.font_source!=='protected_reference') throw Error('Hosted invoice did not use the licensed reference fonts')

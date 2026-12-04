@@ -23,7 +23,6 @@ export function FinalCta() {
             <div className="mt-6 flex flex-wrap items-center gap-4">
               <Link href={withLocale(REDIRECTS.registerUrl, locale)} className="inline-flex min-h-12 items-center gap-3 bg-white px-5 py-3 text-sm font-semibold text-elite-blue-950 hover:bg-elite-blue-50">{c.finalCta.ctaPrimary}<Arrow className="h-4 w-4" aria-hidden="true" />
               </Link>
-              <Link href={withLocale(REDIRECTS.signInUrl, locale)} className="inline-flex min-h-12 items-center px-2 py-3 text-sm font-semibold underline underline-offset-4">{c.finalCta.ctaSecondary}</Link>
             </div>
           </Reveal>
           <Reveal delay={180}>

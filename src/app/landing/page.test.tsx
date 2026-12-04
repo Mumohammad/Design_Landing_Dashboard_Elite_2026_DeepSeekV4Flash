@@ -11,7 +11,8 @@ describe.each(["ar", "en"] as const)("public landing page in %s", locale => {
     const html = renderToStaticMarkup(await LandingPage(props))
     expect(html).toContain(`dir="${locale === "ar" ? "rtl" : "ltr"}"`)
     expect(html).toContain(`href="${withLocale(REDIRECTS.registerUrl, locale)}"`)
-    expect(html).toContain(`href="${withLocale(REDIRECTS.signInUrl, locale)}"`)
+    const signInHref = `href="${withLocale(REDIRECTS.signInUrl, locale)}"`
+    expect(html.split(signInHref)).toHaveLength(2)
     expect(html).toContain('id="driver-applications"')
     expect(html).not.toContain('href="/driver-registration')
     for (const [, id] of html.matchAll(/href="#([^"]+)"/g)) expect(html).toContain(`id="${id}"`)

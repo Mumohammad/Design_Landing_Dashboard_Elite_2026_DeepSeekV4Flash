@@ -41,11 +41,11 @@ export function LandingHeader() {
           {[navItems[0], navItems[7], navItems[8]].map(item => <a key={item.href} href={item.href} className="py-2 text-sm underline-offset-4 hover:underline">{ui(item.label)}</a>)}
         </div>
         <div className="ms-auto flex items-center gap-1.5 xl:ms-4">
-          <LanguageToggle />
+          <LanguageToggle className="max-sm:min-w-11 max-sm:px-2 max-sm:[&>span]:hidden" />
           <button onClick={toggleTheme} className="flex size-10 items-center justify-center transition-opacity hover:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2" aria-label={ui("Toggle theme")}>
             <Moon className="h-4 w-4" aria-hidden="true" />
           </button>
-          <Link className="hidden px-3 py-3 text-sm underline-offset-4 hover:underline md:inline-flex" href={withLocale(REDIRECTS.signInUrl, locale)}>
+          <Link className="inline-flex min-h-11 shrink-0 items-center whitespace-nowrap px-2 text-sm font-semibold underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 sm:px-3" href={withLocale(REDIRECTS.signInUrl, locale)}>
             <LocalizedText text="تسجيل الدخول" />
           </Link>
           <Link className="hidden min-h-10 items-center bg-white px-4 text-sm font-semibold text-elite-blue-950 transition-transform hover:-translate-y-0.5 sm:inline-flex" href={withLocale(REDIRECTS.registerUrl, locale)}>
@@ -60,9 +60,6 @@ export function LandingHeader() {
           {navItems.map(item => <a key={item.href} href={item.href} onClick={() => setMenuOpen(false)} className="py-3 text-base underline-offset-4 hover:underline">{ui(item.label)}</a>)}
           <Link href={withLocale("/platform", locale)} className="py-3 text-base underline-offset-4 hover:underline">{locale === "ar" ? "مساحة عمل الشركة" : "Company workspace"}</Link>
           <a href="#driver-applications" onClick={() => setMenuOpen(false)} className="py-3 text-base underline-offset-4 hover:underline">{locale === "ar" ? "طلبات السائقين" : "Driver applications"}</a>
-          <Link className="py-3 text-base underline-offset-4 hover:underline" href={withLocale(REDIRECTS.signInUrl, locale)}>
-            <LocalizedText text="تسجيل الدخول" />
-          </Link>
           <Link className="py-3 text-base underline-offset-4 hover:underline" href={withLocale(REDIRECTS.registerUrl, locale)}>
             <LocalizedText text="ابدأ الآن" />
           </Link>
