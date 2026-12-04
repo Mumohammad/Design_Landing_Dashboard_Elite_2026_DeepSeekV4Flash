@@ -80,11 +80,20 @@ CREATE FUNCTION pg_temp.z156_finish(p_label text, p_status text,
     jsonb_build_object('status',p_status,'http_status',200,'signed_xml','<Invoice>signed</Invoice>','response','{"retained":true}'::jsonb)
   );
 $$;
+CREATE FUNCTION pg_temp.z156_checkpoint(p_label text, p_xml text) RETURNS text LANGUAGE sql AS $$
+  SELECT public.checkpoint_zatca_signed_payload(
+    (SELECT id FROM z156_tenants WHERE label='own'), '15600000-0000-4000-8000-000000000001',
+    '15600000-0000-4000-8000-000000000011', (SELECT (result->>'token')::uuid FROM z156_claims WHERE label=p_label),
+    p_xml
+  );
+$$;
 SELECT ok(NOT has_function_privilege(role_name,'public.claim_zatca_submission(uuid,uuid,uuid,text,text)','EXECUTE'),role_name||' cannot claim a provider submission')
   FROM unnest(ARRAY['anon','authenticated']) role_name;
 SELECT ok(NOT has_function_privilege(role_name,'public.finish_zatca_submission(uuid,uuid,uuid,uuid,jsonb)','EXECUTE'),role_name||' cannot finish a provider submission')
   FROM unnest(ARRAY['anon','authenticated']) role_name;
 SELECT ok(NOT has_schema_privilege('service_role','zatca_submission_private','USAGE'),'service cannot access claim rows directly');
+SELECT ok(NOT has_function_privilege(role_name,'public.checkpoint_zatca_signed_payload(uuid,uuid,uuid,uuid,text)','EXECUTE'),role_name||' cannot checkpoint a signed payload')
+  FROM unnest(ARRAY['anon','authenticated']) role_name;
 SET LOCAL ROLE service_role;
 SELECT throws_like($$SELECT pg_temp.z156_claim('clearance','simulation')$$,'ZTC_ISSUANCE:%','a claim cannot cross submission environments');
 SELECT throws_like($$SELECT pg_temp.z156_claim('reporting')$$,'ZTC_PIPELINE:%','only the prepared document pipeline can hold a claim');
@@ -92,6 +101,8 @@ SELECT throws_ok($$SELECT pg_temp.z156_claim('clearance','sandbox','15600000-000
   '42501','ZTC_ACTOR: active tenant operator required','another tenant operator cannot claim this issuance');
 INSERT INTO z156_claims VALUES ('old',pg_temp.z156_claim());
 SELECT is((SELECT result->>'state' FROM z156_claims WHERE label='old'),'claimed','first worker receives the provider claim');
+SELECT is(pg_temp.z156_checkpoint('old','<Invoice>signed</Invoice>'),'<Invoice>signed</Invoice>','worker retains exact bytes before gateway I/O');
+SELECT is(pg_temp.z156_checkpoint('old','<Invoice>replacement</Invoice>'),'<Invoice>signed</Invoice>','checkpoint is immutable within the same claim');
 SELECT is(pg_temp.z156_claim()->>'state','busy','second worker cannot send while the claim is live');
 SELECT throws_ok($$SELECT pg_temp.z156_finish('old','cleared','15600000-0000-4000-8000-000000000002')$$,
   '42501','ZTC_CLAIM: submission claim is no longer current','a different actor cannot use the claim token');
@@ -106,6 +117,9 @@ SELECT is((SELECT result->>'state' FROM z156_claims WHERE label='new'),'claimed'
 SELECT isnt((SELECT result->>'token' FROM z156_claims WHERE label='old'),
   (SELECT result->>'token' FROM z156_claims WHERE label='new'),'recovering a claim replaces its token');
 SELECT throws_ok($$SELECT pg_temp.z156_finish('old','failed')$$,'42501','ZTC_CLAIM: submission claim is no longer current','the expired token cannot persist an outcome');
+SELECT throws_ok($$SELECT pg_temp.z156_checkpoint('old','<Invoice>stale</Invoice>')$$,
+  '42501','ZTC_CLAIM: submission claim is no longer current','expired worker cannot change the checkpoint');
+SELECT is(pg_temp.z156_checkpoint('new','<Invoice>new worker</Invoice>'),'<Invoice>signed</Invoice>','recovered claim returns original signed bytes');
 INSERT INTO z156_claims VALUES ('recorded',to_jsonb(pg_temp.z156_finish('new','cleared')));
 SELECT is(pg_temp.z156_claim()->>'state','accepted','committed acceptance prevents another claim');
 SELECT is(pg_temp.z156_claim()->'response','{"retained":true}'::jsonb,'accepted claim returns only retained gateway validation evidence');

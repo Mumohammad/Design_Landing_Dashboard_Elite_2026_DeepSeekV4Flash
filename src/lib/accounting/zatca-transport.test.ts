@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { transmitToZatca, isSandboxTransport, _sandboxUuid } from "./zatca-transport"
+import { computeInvoiceHash } from "./zatca-crypto"
 
 beforeEach(() => {
   for (const name of ["ZATCA_API_BASE_URL", "ZATCA_CSID_CERT", "ZATCA_CSID_SECRET", "ZATCA_CSID_PRIVATE_KEY", "ZATCA_MODE", "ZATCA_PRODUCTION_ENABLED"]) vi.stubEnv(name, "")
@@ -81,12 +82,11 @@ describe("non-production gateway submission", () => {
     let responseSignal: AbortSignal | null | undefined
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
       responseSignal = init.signal
-      return {
-        status: 200,
-        json: () => new Promise((_, reject) => {
-          responseSignal?.addEventListener("abort", () => reject(new Error("synthetic cancelled body")), { once: true })
-        }),
-      }
+      return new Response(new ReadableStream({
+        start(controller) {
+          responseSignal?.addEventListener("abort", () => controller.error(new Error("synthetic cancelled body")), { once: true })
+        },
+      }))
     }))
     try {
       const result = transmitToZatca({ ...signed, timeoutMs: 100 }).catch((error: unknown) => error)
@@ -96,6 +96,28 @@ describe("non-production gateway submission", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it("rejects an oversized streamed response without waiting for the remaining body", async () => {
+    sandbox()
+    let signal: AbortSignal | null | undefined
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      signal = init.signal
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array(4 * 1024 * 1024))
+          controller.enqueue(new Uint8Array(1))
+        },
+      }))
+    }))
+    await expect(transmitToZatca(signed)).rejects.toMatchObject({ code: "PROTOCOL", httpStatus: 200 })
+    expect(signal?.aborted).toBe(true)
+  })
+
+  it("rejects invalid UTF-8 in the gateway envelope", async () => {
+    sandbox()
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(Uint8Array.from([0xff, 0xfe]))))
+    await expect(transmitToZatca(signed)).rejects.toMatchObject({ code: "PROTOCOL", httpStatus: 200 })
   })
 
   it("uses clearance and compliance endpoints and never trusts HTTP 2xx alone", async () => {
@@ -119,6 +141,97 @@ describe("non-production gateway submission", () => {
     await expect(transmitToZatca(signed)).rejects.not.toThrow("SECRET")
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline") }))
     await expect(transmitToZatca(signed)).rejects.toThrow("NETWORK")
+  })
+
+  it.each([
+    {},
+    { validationResults: { status: "UNKNOWN" } },
+    { validationResults: { status: "PASS", errorMessages: [{ code: "invalid" }] } },
+    { validationResults: { status: "PASS" }, clearanceStatus: "CLEARED" },
+  ])("keeps ambiguous reporting validation recoverable: %j", async (body) => {
+    sandbox()
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...body, reportingStatus: "REPORTED" })))
+    await expect(transmitToZatca(signed)).rejects.toMatchObject({ code: "PROTOCOL", httpStatus: 200 })
+  })
+
+  it("treats a success HTTP response without an authority outcome as a protocol failure", async () => {
+    sandbox()
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ validationResults: { status: "PASS" } }, { status: 202 })))
+    await expect(transmitToZatca(signed)).rejects.toMatchObject({ code: "PROTOCOL", httpStatus: 202 })
+  })
+
+  it("does not treat a conflict as rejection of the original document", async () => {
+    sandbox()
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      validationResults: { status: "ERROR" }, reportingStatus: "NOT_REPORTED",
+    }, { status: 409 })))
+    await expect(transmitToZatca(signed)).rejects.toMatchObject({ code: "PROTOCOL", httpStatus: 409 })
+  })
+
+  it.each([400, 409])("rejects a success body with contradictory HTTP %s", async (status) => {
+    sandbox()
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      validationResults: { status: "PASS" }, reportingStatus: "REPORTED",
+    }, { status })))
+    await expect(transmitToZatca(signed)).rejects.toMatchObject({ code: "PROTOCOL", httpStatus: status })
+  })
+
+  it.each([undefined, "a==="])("requires a canonical clearance artifact: %j", async (clearedInvoice) => {
+    sandbox()
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      validationResults: { status: "PASS" }, clearanceStatus: "CLEARED", clearedInvoice,
+    })))
+    await expect(transmitToZatca({ ...signed, pipeline: "clearance" })).rejects.toMatchObject({ code: "PROTOCOL" })
+  })
+
+  const clearedDocument = (id: string, stamp = "") =>
+    `<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:ext="urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponents-2">${stamp}<cbc:ID>${id}</cbc:ID><cbc:UUID>${signed.uuid}</cbc:UUID></Invoice>`
+  const qrReference = (hash: Buffer) => {
+    const data = Buffer.concat(Array.from({ length: 8 }, (_, index) => {
+      const value = index === 5 ? hash : Buffer.from("fixture")
+      return Buffer.concat([Buffer.from([index + 1, value.length]), value])
+    })).toString("base64")
+    return `<cac:AdditionalDocumentReference><cbc:ID>QR</cbc:ID><cac:Attachment><cbc:EmbeddedDocumentBinaryObject>${data}</cbc:EmbeddedDocumentBinaryObject></cac:Attachment></cac:AdditionalDocumentReference>`
+  }
+
+  it.each(["base64", "ascii"] as const)("retains a clearance artifact with a matching QR digest encoded as %s", async (encoding) => {
+    sandbox()
+    const invoiceHash = computeInvoiceHash(clearedDocument("INV-1"))
+    const clearedInvoice = Buffer.from(clearedDocument("INV-1", "<ext:UBLExtensions/>" + qrReference(Buffer.from(invoiceHash, encoding)))).toString("base64")
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      validationResults: { status: "PASS" }, clearanceStatus: "CLEARED", clearedInvoice,
+    })))
+    expect(await transmitToZatca({
+      ...signed, pipeline: "clearance", invoiceHash,
+    })).toMatchObject({
+      status: "cleared", clearedInvoice,
+    })
+  })
+
+  it.each(["missing", "mismatched", "duplicate"])("rejects %s QR even when the cleared XML hash matches", async (condition) => {
+    sandbox()
+    const invoiceHash = computeInvoiceHash(clearedDocument("INV-1"))
+    const reference = qrReference(Buffer.from(invoiceHash, "base64"))
+    const stamp = condition === "duplicate" ? reference.repeat(2) : condition === "mismatched" ? qrReference(Buffer.alloc(32)) : ""
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      validationResults: { status: "PASS" }, clearanceStatus: "CLEARED",
+      clearedInvoice: Buffer.from(clearedDocument("INV-1", stamp)).toString("base64"),
+    })))
+    await expect(transmitToZatca({ ...signed, pipeline: "clearance", invoiceHash })).rejects.toMatchObject({ code: "PROTOCOL" })
+  })
+
+  it.each([
+    Buffer.from(clearedDocument("OTHER-INVOICE")),
+    Buffer.from("<Invoice/>"),
+    Buffer.from([0xff, 0xfe]),
+  ])("rejects mismatched or invalid cleared XML", async (artifact) => {
+    sandbox()
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      validationResults: { status: "PASS" }, clearanceStatus: "CLEARED", clearedInvoice: artifact.toString("base64"),
+    })))
+    await expect(transmitToZatca({
+      ...signed, pipeline: "clearance", invoiceHash: computeInvoiceHash(clearedDocument("INV-1")),
+    })).rejects.toMatchObject({ code: "PROTOCOL" })
   })
 })
 

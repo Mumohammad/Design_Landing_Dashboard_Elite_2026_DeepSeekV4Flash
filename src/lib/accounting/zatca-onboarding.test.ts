@@ -49,15 +49,11 @@ describe("requestComplianceCsid (sandbox HTTP path)", () => {
       vi.fn(async (url: string, init: RequestInit) => {
         captured.url = url
         captured.init = init
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
+        return Response.json({
             binarySecurityToken: "MOCK-CERT-BASE64",
             secret: "s3cr3t",
-            requestID: "req-123",
-          }),
-        }
+            requestID: 123,
+        })
       })
     )
 
@@ -75,7 +71,7 @@ describe("requestComplianceCsid (sandbox HTTP path)", () => {
     expect(res.sandbox).toBe(false)
     expect(res.csidBase64).toBe("MOCK-CERT-BASE64")
     expect(res.secret).toBe("s3cr3t")
-    expect(res.requestId).toBe("req-123")
+    expect(res.requestId).toBe("123")
   })
 
   it("returns only a generic status error on a non-OK response", async () => {
@@ -87,6 +83,18 @@ describe("requestComplianceCsid (sandbox HTTP path)", () => {
     await expect(requestComplianceCsid({ csr: "YWJj", otp: "1" })).rejects.toThrow(
       "ZATCA onboarding error 400"
     )
+  })
+
+  it.each([
+    () => new Response("x".repeat(64 * 1024 + 1)),
+    () => new Response('{"secret":"private-value"'),
+    () => Response.json({ binarySecurityToken: {}, secret: "private-value", requestID: 1 }),
+  ])("rejects invalid credential responses without leaking their body", async (respond) => {
+    vi.stubEnv("ZATCA_API_BASE_URL", "https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-portal")
+    vi.stubGlobal("fetch", vi.fn(async () => respond()))
+    const error = await requestComplianceCsid({ csr: "YWJj", otp: "123456" }).catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(Error)
+    expect(String(error)).not.toContain("private-value")
   })
 })
 
@@ -100,11 +108,7 @@ describe("requestProductionCsid (sandbox HTTP path)", () => {
       vi.fn(async (url: string, init: RequestInit) => {
         captured.url = url
         captured.init = init
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ binarySecurityToken: "PCSID-BASE64", secret: "p-secret" }),
-        }
+        return Response.json({ binarySecurityToken: "PCSID-BASE64", secret: "p-secret" })
       })
     )
 

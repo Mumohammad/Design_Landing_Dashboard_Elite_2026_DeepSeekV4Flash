@@ -33,16 +33,15 @@ export function extractZatcaQr(xml: string | null | undefined): string | null {
 
 /** Pick the latest accepted clearance/reporting attempt's printable QR. */
 export function selectAuthorityQr(attempts: AttemptRow[]): AuthorityQr | null {
-  const accepted = attempts
+  const latest = attempts
     .filter((a) => (a.pipeline === "clearance" && a.status === "cleared") || (a.pipeline === "reporting" && a.status === "reported"))
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))
-  for (const a of accepted) {
-    if (a.environment !== "sandbox" && a.environment !== "simulation" && a.environment !== "production") continue
-    // Clearance returns ZATCA's stamped XML; only that copy may be printed.
-    const qr = a.pipeline === "clearance" ? extractZatcaQr(a.cleared_xml) : extractZatcaQr(a.signed_xml)
-    if (qr) return { qrBase64: qr, kind: a.pipeline === "clearance" ? "cleared" : "reported", environment: a.environment }
-  }
-  return null
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
+  if (!latest) return null
+  const { environment } = latest
+  if (environment !== "sandbox" && environment !== "simulation" && environment !== "production") return null
+  const clearance = latest.pipeline === "clearance"
+  const qrBase64 = extractZatcaQr(clearance ? latest.cleared_xml : latest.signed_xml)
+  return qrBase64 ? { qrBase64, kind: clearance ? "cleared" : "reported", environment } : null
 }
 
 type AdminLike = {
@@ -67,6 +66,7 @@ export async function loadAuthorityQr(admin: AdminLike, tenantId: string, invoic
     .in("pipeline", ["clearance", "reporting"])
     .in("status", ["cleared", "reported"])
     .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
     .limit(10)
   if (attemptsError || !Array.isArray(attempts)) throw new Error("Unable to verify retained ZATCA submission evidence.")
   const selected = selectAuthorityQr(attempts as AttemptRow[])

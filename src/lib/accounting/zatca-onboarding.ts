@@ -26,6 +26,7 @@
 
 import { getZatcaNetworkBase, type ZatcaEnvironment } from "./zatca-config"
 import { zatcaCsrRequestPayload } from "./zatca-crypto"
+import { readZatcaGatewayJson } from "./zatca-gateway-json"
 
 export type CsidKind = "compliance" | "production"
 
@@ -51,6 +52,35 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : "Unknown error"
 }
 
+async function requestCsid(url: string, headers: Record<string, string>, body: Record<string, string>) {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 30_000)
+  try {
+    let response: Response
+    try {
+      response = await fetch(url, {
+        method: "POST", redirect: "error", signal: controller.signal, cache: "no-store",
+        headers: { "Content-Type": "application/json", Accept: "application/json", "Accept-Version": "V2", ...headers },
+        body: JSON.stringify(body),
+      })
+    } catch {
+      throw new Error("ZATCA onboarding gateway unavailable")
+    }
+    if (!response.ok) throw new Error(`ZATCA onboarding error ${response.status}`)
+    let parsed: unknown
+    try {
+      parsed = await readZatcaGatewayJson(response, 64 * 1024)
+    } catch {
+      throw new Error(controller.signal.aborted ? "ZATCA onboarding response timed out" : "Invalid ZATCA onboarding response")
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid ZATCA onboarding response")
+    return parsed as Record<string, unknown>
+  } finally {
+    clearTimeout(timeout)
+    controller.abort()
+  }
+}
+
 /**
  * Step 1 — request the Compliance CSID (CCSID).
  * Real path (env-configured): POST {base}/compliance with the CSR body and
@@ -64,26 +94,10 @@ export async function requestComplianceCsid(input: {
   const base = getZatcaNetworkBase(input.environment)
 
   if (base) {
-    const res = await fetch(`${base}/compliance`, {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "Accept-Version": "V2",
-        OTP: input.otp,
-      },
-      body: JSON.stringify({ csr: zatcaCsrRequestPayload(input.csr) }),
-    })
-    if (!res.ok) {
-      throw new Error(`ZATCA onboarding error ${res.status}`)
-    }
-    const raw = (await res.json()) as Record<string, unknown>
-    const csidBase64 = String(raw.binarySecurityToken ?? "")
-    const secret = String(raw.secret ?? "")
-    const requestId = String(raw.requestID ?? "")
-    if (!csidBase64 || !secret || !requestId) {
+    const raw = await requestCsid(`${base}/compliance`, { OTP: input.otp }, { csr: zatcaCsrRequestPayload(input.csr) })
+    const { binarySecurityToken: csidBase64, secret, requestID } = raw
+    const requestId = typeof requestID === "string" ? requestID : Number.isSafeInteger(requestID) ? String(requestID) : ""
+    if (typeof csidBase64 !== "string" || !csidBase64.trim() || typeof secret !== "string" || !secret.trim() || !requestId.trim()) {
       throw new Error("ZATCA onboarding error: response missing binarySecurityToken/secret/requestID")
     }
     return { csidBase64, secret, requestId, sandbox: false }
@@ -120,25 +134,11 @@ export async function requestProductionCsid(input: {
 
   if (base) {
     const auth = Buffer.from(`${input.csidBase64}:${input.csidSecret}`).toString("base64")
-    const res = await fetch(`${base}/production/csids`, {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "Accept-Version": "V2",
-        Authorization: `Basic ${auth}`,
-      },
-      body: JSON.stringify({ compliance_request_id: input.complianceRequestId }),
+    const raw = await requestCsid(`${base}/production/csids`, { Authorization: `Basic ${auth}` }, {
+      compliance_request_id: input.complianceRequestId,
     })
-    if (!res.ok) {
-      throw new Error(`ZATCA onboarding error ${res.status}`)
-    }
-    const raw = (await res.json()) as Record<string, unknown>
-    const csidBase64 = String(raw.binarySecurityToken ?? "")
-    const secret = String(raw.secret ?? "")
-    if (!csidBase64 || !secret) {
+    const { binarySecurityToken: csidBase64, secret } = raw
+    if (typeof csidBase64 !== "string" || !csidBase64.trim() || typeof secret !== "string" || !secret.trim()) {
       throw new Error("ZATCA onboarding error: response missing binarySecurityToken/secret")
     }
     return { csidBase64, secret, sandbox: false }

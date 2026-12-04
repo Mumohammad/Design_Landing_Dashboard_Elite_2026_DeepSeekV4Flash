@@ -10,7 +10,7 @@ import { getZatcaNetworkBase } from "./zatca-config"
 import { resolveTenantZatcaEnvironment } from "./zatca-environment"
 import { certificateFromToken } from "./zatca-cert"
 import { readAuthorizedZatcaCsidCredential } from "./zatca-credentials"
-import { signZatcaInvoice, ZatcaSigningError } from "./zatca-signer"
+import { assertZatcaSignedInvoice, signZatcaInvoice, ZatcaSigningError } from "./zatca-signer"
 import { transmitToZatca, ZatcaTransportError, type ZatcaPipeline, type ZatcaValidationMessage } from "./zatca-transport"
 
 export interface ZatcaSubmissionResult {
@@ -111,15 +111,6 @@ export async function submitPreparedZatcaDocumentAs(
     const credential = await readAuthorizedZatcaCsidCredential(admin, user.tenantId, environment, mode === "compliance" ? "compliance" : "production")
     if (!credential?.privateKeyPem) return { success: false, error: "Issue a CSID with its private key before submitting." }
 
-    const signed = signZatcaInvoice({
-      environment,
-      kind: simplified ? "simplified" : "standard",
-      unsignedXml: issuance.unsigned_xml,
-      credentials: { certificateBase64: certificateFromToken(credential.csidBase64), privateKeyPem: credential.privateKeyPem },
-      signingTime: riyadhNow(),
-    })
-    if (signed.invoiceHash !== issuance.invoice_hash) return { success: false, error: "Prepared document hash mismatch." }
-
     let claimToken: string | null = null
     if (pipeline !== "compliance") {
       const { data: claim, error: claimError } = await admin.rpc("claim_zatca_submission", {
@@ -141,6 +132,56 @@ export async function submitPreparedZatcaDocumentAs(
         return { success: false, pipeline, unconfirmed: true, error: "Unable to claim the ZATCA submission." }
       }
       claimToken = claim.token
+    }
+
+    const certificateBase64 = certificateFromToken(credential.csidBase64)
+    let retained: { signed_xml: string } | null = null
+    if (pipeline !== "compliance") {
+      // Read after claiming: the preceding worker may have just retained an
+      // ambiguous response. Preserve the entire stamp, not just its invoice hash.
+      const previous = await admin.from("zatca_submission_attempts")
+        .select("signed_xml")
+        .eq("tenant_id", user.tenantId)
+        .eq("issuance_id", issuance.id)
+        .eq("environment", environment)
+        .eq("invoice_hash", issuance.invoice_hash)
+        .eq("pipeline", pipeline)
+        .eq("status", "failed")
+        .in("error_code", ["NETWORK", "SERVER", "PROTOCOL", "UNEXPECTED"])
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(1)
+        .maybeSingle<{ signed_xml: string }>()
+      if (previous.error) return { success: false, pipeline, unconfirmed: true, error: "Unable to verify the previous ZATCA submission." }
+      retained = previous.data
+    }
+    let signed = retained ? { signedXml: retained.signed_xml, invoiceHash: issuance.invoice_hash } : signZatcaInvoice({
+      environment,
+      kind: simplified ? "simplified" : "standard",
+      unsignedXml: issuance.unsigned_xml,
+      credentials: { certificateBase64, privateKeyPem: credential.privateKeyPem },
+      signingTime: riyadhNow(),
+    })
+    if (retained) {
+      try { assertZatcaSignedInvoice(signed, certificateBase64) } catch {
+        return { success: false, pipeline, unconfirmed: true, error: "The previous ZATCA submission cannot be safely replayed with the current certificate." }
+      }
+    }
+    if (signed.invoiceHash !== issuance.invoice_hash) return { success: false, error: "Prepared document hash mismatch." }
+    if (claimToken) {
+      const { data: checkpoint, error: checkpointError } = await admin.rpc("checkpoint_zatca_signed_payload", {
+        p_tenant: user.tenantId, p_actor: user.authUserId, p_issuance: issuance.id,
+        p_token: claimToken, p_signed_xml: signed.signedXml,
+      })
+      if (checkpointError || typeof checkpoint !== "string" || !checkpoint) {
+        return { success: false, pipeline, unconfirmed: true, error: "Unable to retain the signed ZATCA payload before submission." }
+      }
+      if (checkpoint !== signed.signedXml) {
+        signed = { signedXml: checkpoint, invoiceHash: issuance.invoice_hash }
+        try { assertZatcaSignedInvoice(signed, certificateBase64) } catch {
+          return { success: false, pipeline, unconfirmed: true, error: "The previous ZATCA submission cannot be safely replayed with the current certificate." }
+        }
+      }
     }
 
     const uuid = issuance.unsigned_xml.match(/<cbc:UUID>([0-9a-f-]{36})<\/cbc:UUID>/i)?.[1]

@@ -37,8 +37,8 @@ export function generateZatcaKeyPair(): ZatcaKeyPair {
  * Base64 SHA-256 after ZATCA exclusions and restricted canonicalization.
  * Rejects unsupported XML; callers must preserve issuance bytes and metadata.
  */
-export function computeInvoiceHash(xml: string): string {
-  return createHash(ZATCA_HASH).update(canonicalizeZatcaInvoice(xml), "utf8").digest("base64")
+export function computeInvoiceHash(xml: string, onQrReference?: (reference: Element) => void): string {
+  return createHash(ZATCA_HASH).update(canonicalizeZatcaInvoice(xml, onQrReference), "utf8").digest("base64")
 }
 
 /** Initial PIH matching the supplied ZATCA SDK's Data/PIH/pih.txt fixture. */

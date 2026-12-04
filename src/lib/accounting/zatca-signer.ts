@@ -16,7 +16,7 @@
 // or clearance response does. Production stays blocked in zatca-config.ts.
 import { X509Certificate, createPrivateKey, createPublicKey, createHash } from "node:crypto"
 import { X509 } from "jsrsasign"
-import { buildSigningInput, computeInvoiceHash, signZatcaPayload } from "./zatca-crypto"
+import { buildSigningInput, computeInvoiceHash, signZatcaPayload, verifyZatcaPayload } from "./zatca-crypto"
 import { buildZatcaPhase2QrCandidate, type ZatcaQrKind } from "./zatca-phase2-qr"
 import { escXml } from "./zatca-ubl"
 import { DOMParser } from "@xmldom/xmldom"
@@ -219,6 +219,36 @@ export function readZatcaQrSource(xml: string): ZatcaQrSource {
 const QR_REFERENCE =
   /(<cac:AdditionalDocumentReference>\s*<cbc:ID>QR<\/cbc:ID>\s*<cac:Attachment>\s*<cbc:EmbeddedDocumentBinaryObject mimeCode="text\/plain">)[^<]*(<\/cbc:EmbeddedDocumentBinaryObject>)/
 
+/** Verify the emitted SDK-profile stamp against the certificate used for signing. */
+export function assertZatcaSignedInvoice(
+  signed: Pick<ZatcaSignedInvoice, "signedXml" | "invoiceHash"> & Partial<Pick<ZatcaSignedInvoice, "signatureValue" | "qrBase64">>,
+  certificateBase64: string,
+): void {
+  try {
+    let qrCount = 0
+    const hash = computeInvoiceHash(signed.signedXml, reference => {
+      qrCount++
+      const attachment = child(reference, CAC, "Attachment")
+      const qr = text(child(attachment, CBC, "EmbeddedDocumentBinaryObject"))
+      if (signed.qrBase64 !== undefined && qr !== signed.qrBase64) throw new Error()
+    })
+    if (hash !== signed.invoiceHash || qrCount !== 1) throw new Error()
+    const document = new DOMParser({ errorHandler: () => { throw new Error() } }).parseFromString(signed.signedXml, "application/xml")
+    const signatures = document.getElementsByTagNameNS(DS, "Signature")
+    if (signatures.length !== 1) throw new Error()
+    const signature = signatures[0]
+    const values = signature.getElementsByTagNameNS(DS, "SignatureValue")
+    const certificates = signature.getElementsByTagNameNS(DS, "X509Certificate")
+    if (values.length !== 1 || certificates.length !== 1 || text(certificates[0]) !== certificateBase64) throw new Error()
+    const signatureValue = text(values[0])
+    if (signed.signatureValue !== undefined && signatureValue !== signed.signatureValue) throw new Error()
+    const key = loadCertificate(certificateBase64).publicKey.export({ type: "spki", format: "pem" }).toString()
+    if (!verifyZatcaPayload(buildSigningInput(hash), signatureValue, key)) throw new Error()
+  } catch {
+    throw new ZatcaSigningError("XML")
+  }
+}
+
 /**
  * Stamp an unsigned invoice produced by buildZatcaUblInvoice. Throws rather
  * than returning a partially signed document.
@@ -291,9 +321,9 @@ export function signZatcaInvoice(input: ZatcaSignInput): ZatcaSignedInvoice {
   // leave exactly the original character data behind.
   const signedXml = `${withQr.slice(0, rootEnd)}${extension}${withQr.slice(rootEnd)}`
 
-  // The stamp must not change the signed content.
-  if (computeInvoiceHash(signedXml) !== invoiceHash) throw new ZatcaSigningError("XML")
-  return { signedXml, invoiceHash, signatureValue, qrBase64, certificateHash, signedPropertiesHash }
+  const signed = { signedXml, invoiceHash, signatureValue, qrBase64, certificateHash, signedPropertiesHash }
+  assertZatcaSignedInvoice(signed, input.credentials.certificateBase64)
+  return signed
 }
 
 /** QR timestamp for an invoice issue date/time (offset-less Saudi time). */

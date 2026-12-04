@@ -47,6 +47,13 @@ describe("authority QR selection for printed invoices", () => {
     expect(extractZatcaQr(null)).toBeNull()
   })
 
+  it("blocks PDF generation when the newest accepted clearance lacks its QR", async () => {
+    const older = { ...base, pipeline: "clearance", status: "cleared", signed_xml: xml("U0lHTkVE"), cleared_xml: xml("Q0xFQVJFRA==") }
+    const newer = { ...older, created_at: "2026-10-29T10:00:00Z", cleared_xml: null }
+    const db = evidenceDatabase({ data: [{ id: "issuance-a" }], error: null }, { data: [newer, older], error: null })
+    await expect(loadAuthorityQr(db, "tenant-a", "invoice-a")).rejects.toThrow("Retained ZATCA QR evidence is incomplete.")
+  })
+
   it("prints the QR from ZATCA's cleared XML for standard invoices (never our pre-clearance copy)", () => {
     const qr = selectAuthorityQr([{ ...base, pipeline: "clearance", status: "cleared", signed_xml: xml("U0lHTkVE"), cleared_xml: xml("Q0xFQVJFRA==") }])
     expect(qr).toEqual({ qrBase64: "Q0xFQVJFRA==", kind: "cleared", environment: "sandbox" })

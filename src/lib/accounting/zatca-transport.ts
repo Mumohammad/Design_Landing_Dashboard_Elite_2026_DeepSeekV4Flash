@@ -9,7 +9,10 @@
 //   from the HTTP code alone.
 // * production: blocked in zatca-config.ts.
 import { moduleLogger } from "@/lib/logger"
+import { MAX_ZATCA_XML_BYTES } from "./zatca-canonical"
 import { getZatcaNetworkBase, type ZatcaEnvironment } from "./zatca-config"
+import { computeInvoiceHash } from "./zatca-crypto"
+import { readZatcaGatewayJson } from "./zatca-gateway-json"
 
 export type ZatcaTransmissionStatus = "reported" | "cleared" | "rejected"
 export type ZatcaPipeline = "reporting" | "clearance" | "compliance"
@@ -74,6 +77,39 @@ const PATHS: Record<ZatcaPipeline, string> = {
   compliance: "/compliance/invoices",
 }
 
+// A 2 MiB invoice is about 2.67 MiB when Base64 encoded. Reserve room
+// for the authority's JSON envelope and validation diagnostics.
+const MAX_GATEWAY_RESPONSE_BYTES = 4 * 1024 * 1024
+
+function hasClearedInvoiceQr(reference: Element, invoiceHash: string): boolean {
+  const children = (parent: Element, prefix: string, name: string) =>
+    Array.from(parent.childNodes).filter((node): node is Element =>
+      node.nodeType === 1 && (node as Element).prefix === prefix && (node as Element).localName === name)
+  const ids = children(reference, "cbc", "ID")
+  const attachments = children(reference, "cac", "Attachment")
+  if (ids.length !== 1 || attachments.length !== 1) return false
+  const objects = children(attachments[0], "cbc", "EmbeddedDocumentBinaryObject")
+  if (objects.length !== 1 || Array.from(objects[0].childNodes).some(node => node.nodeType !== 3 && node.nodeType !== 4)) return false
+  const encoded = (objects[0].textContent ?? "").replace(/[\t\r\n ]/g, "")
+  if (!encoded || encoded.length > 1000) return false
+  const bytes = Buffer.from(encoded, "base64")
+  if (bytes.toString("base64") !== encoded) return false
+
+  let offset = 0
+  for (let tag = 1; tag <= 8; tag++) {
+    if (offset + 2 > bytes.length || bytes[offset] !== tag) return false
+    const length = bytes[offset + 1]
+    offset += 2
+    if (!length || offset + length > bytes.length) return false
+    if (tag === 6) {
+      const hash = bytes.subarray(offset, offset + length)
+      if (!hash.equals(Buffer.from(invoiceHash, "base64")) && !hash.equals(Buffer.from(invoiceHash, "ascii"))) return false
+    }
+    offset += length
+  }
+  return offset === bytes.length
+}
+
 function messages(value: unknown): ZatcaValidationMessage[] {
   if (!Array.isArray(value)) return []
   return value.slice(0, 50).map((m) => {
@@ -103,8 +139,11 @@ export function sanitizeZatcaResponse(body: Record<string, unknown>): Record<str
 
 /** Maps the authority body to our status. Unknown shapes are rejections. */
 export function zatcaStatusFromBody(pipeline: ZatcaPipeline, body: Record<string, unknown>): ZatcaTransmissionStatus {
-  const validation = ((body.validationResults ?? {}) as Record<string, unknown>).status
-  if (validation === "ERROR") return "rejected"
+  const validation = (body.validationResults ?? {}) as Record<string, unknown>
+  if (validation.status !== "PASS" && validation.status !== "WARNING") return "rejected"
+  if (validation.errorMessages !== undefined &&
+    (!Array.isArray(validation.errorMessages) || validation.errorMessages.length !== 0)) return "rejected"
+  if (body.clearanceStatus === "CLEARED" && body.reportingStatus === "REPORTED") return "rejected"
   if (pipeline === "reporting") return body.reportingStatus === "REPORTED" ? "reported" : "rejected"
   if (pipeline === "clearance") return body.clearanceStatus === "CLEARED" ? "cleared" : "rejected"
   // Compliance checks echo whichever status applies to the document kind.
@@ -177,11 +216,11 @@ export async function transmitToZatca(input: ZatcaTransmitInput): Promise<ZatcaT
   try {
     if (response.status === 401 || response.status === 403) throw new ZatcaTransportError("UNAUTHORIZED", response.status)
     if (response.status >= 500 || response.status === 429) throw new ZatcaTransportError("SERVER", response.status)
-    // 200 = accepted, 202 = accepted with warnings, 400 = rejected,
-    // 409 = already submitted (status in body).
+    // Read validation diagnostics on 400/409, but require a successful
+    // HTTP response before recording authority acceptance.
     if (![200, 202, 400, 409].includes(response.status)) throw new ZatcaTransportError("PROTOCOL", response.status)
     try {
-      const parsed: unknown = await response.json()
+      const parsed = await readZatcaGatewayJson(response, MAX_GATEWAY_RESPONSE_BYTES)
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error()
       body = parsed as Record<string, unknown>
     } catch {
@@ -194,7 +233,36 @@ export async function transmitToZatca(input: ZatcaTransmitInput): Promise<ZatcaT
   }
 
   const status = zatcaStatusFromBody(input.pipeline, body)
-  const cleared = typeof body.clearedInvoice === "string" && /^[A-Za-z0-9+/=]+$/.test(body.clearedInvoice) ? body.clearedInvoice : undefined
+  const httpSuccess = response.status === 200 || response.status === 202
+  const claimsAcceptance = body.clearanceStatus === "CLEARED" || body.reportingStatus === "REPORTED"
+  if (response.status === 409 || (claimsAcceptance && (!httpSuccess || status === "rejected"))) {
+    throw new ZatcaTransportError("PROTOCOL", response.status)
+  }
+  if (httpSuccess && status === "rejected") {
+    const validation = (body.validationResults ?? {}) as Record<string, unknown>
+    const explicitlyRejected = validation.status === "ERROR" ||
+      (input.pipeline !== "reporting" && body.clearanceStatus === "NOT_CLEARED") ||
+      (input.pipeline !== "clearance" && body.reportingStatus === "NOT_REPORTED")
+    // A successful HTTP exchange without a conclusive result may have committed
+    // at the gateway. Keep it recoverable as a failed attempt, not a rejection.
+    if (!explicitlyRejected) throw new ZatcaTransportError("PROTOCOL", response.status)
+  }
+  let cleared: string | undefined
+  if (input.pipeline === "clearance" && status === "cleared") {
+    try {
+      const artifact = body.clearedInvoice
+      if (typeof artifact !== "string" || artifact.length > 4 * Math.ceil(MAX_ZATCA_XML_BYTES / 3)) throw new Error()
+      const bytes = Buffer.from(artifact, "base64")
+      if (bytes.toString("base64") !== artifact || bytes.length > MAX_ZATCA_XML_BYTES) throw new Error()
+      const xml = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+      const qrReferences: Element[] = []
+      const hash = computeInvoiceHash(xml, reference => qrReferences.push(reference))
+      if (hash !== input.invoiceHash || qrReferences.length !== 1 || !hasClearedInvoiceQr(qrReferences[0], hash)) throw new Error()
+      cleared = artifact
+    } catch {
+      throw new ZatcaTransportError("PROTOCOL", response.status)
+    }
+  }
   return {
     uuid: input.uuid!,
     status,
