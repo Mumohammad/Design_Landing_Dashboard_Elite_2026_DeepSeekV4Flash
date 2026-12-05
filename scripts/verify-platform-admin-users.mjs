@@ -1,5 +1,4 @@
-import {verificationRequest} from './lib/verification-access.mjs'
-import {continueVerificationRoute} from './lib/verification-access.mjs'
+import {continueVerificationRoute, verificationFetch, verificationRequest} from './lib/verification-access.mjs'
 import { randomBytes, randomUUID } from "node:crypto"
 import { expect as baseExpect } from "@playwright/test"
 import { assertModuleTestTarget } from "./assert-module-test-target.mjs"
@@ -60,6 +59,20 @@ export async function forwardOwnedPlatformMutation(method, payload, scope, { rec
     await recordIntent(intent)
   }
   return forward(payload)
+}
+
+export async function verifyOwnedStalePlatformConflict(appUrl, authorization, payload, scope, request = verificationFetch) {
+  await forwardOwnedPlatformMutation("PATCH", payload, scope, {
+    forward: async reviewed => {
+      const response = await request(new URL("/api/platform/admin/users", appUrl).href, {
+        method: "PATCH",
+        headers: { Authorization: authorization, "Content-Type": "application/json" },
+        body: JSON.stringify(reviewed),
+        signal: AbortSignal.timeout(30_000),
+      }, appUrl)
+      requireProof(response.status === 409 && (await response.json()).error === "This record changed. Reload before saving.", "Expected stale-version conflict was not returned")
+    },
+  })
 }
 
 /** Bind one request synchronously and share its durable write before forwarding. */
@@ -130,8 +143,8 @@ export async function verifyPlatformAdminUsers(page, admin, tenantId, appUrl, ac
     creationPayload = payload
     reservationInput = { p_request_id: requestId, p_tenant_id: targetTenantId, p_email: memberEmail, p_role: payload.role, p_full_name: payload.full_name }
   }
-  const api = (method, data, authenticated = true, maxRetries = 0) => {
-    const forward = payload => verificationRequest(page.request, endpoint, { method, maxRetries, headers: authenticated ? { Authorization: authorization } : {}, ...(payload ? { data: payload } : {}) }, appUrl)
+  const api = (method, data, authenticated = true) => {
+    const forward = payload => verificationRequest(page.request, endpoint, { method, headers: authenticated ? { Authorization: authorization } : {}, ...(payload ? { data: payload } : {}) }, appUrl)
     if (method === "GET") return forward(data)
     // APIRequestContext traffic bypasses page.route, so it has its own preflight.
     const intent = method === "POST" ? { method } : apiOperations.find(operation => operation.method === method && samePayload(data, operation.payload))
@@ -324,7 +337,6 @@ export async function verifyPlatformAdminUsers(page, admin, tenantId, appUrl, ac
 
     stage = "reviewed role and stale-version conflict"
     const beforeRole = await read(memberId)
-    apiOperations.push({ method: "PATCH", payload: { user_id: memberId, expected_version: String(beforeRole.version), status: "inactive", reason: "Synthetic stale global status attempt" } })
     browserIntent = { method: "PATCH", payload: { user_id: memberId, expected_version: beforeRole.version, role: "supervisor", reason: "Synthetic global operational reassignment" } }
     await guardRace(rowFor(memberId).getByRole("combobox").selectOption("supervisor"))
     const roleReview = page.getByTestId("platform-user-review")
@@ -340,10 +352,9 @@ export async function verifyPlatformAdminUsers(page, admin, tenantId, appUrl, ac
     requireProof(history.length === 2 && history.filter(row => row.revoked_at).length === 1, "Global role reassignment history missing")
     const auditCount = (await audits(memberId)).length
     stage = "confirmed stale-version denial"
-    // This exact version is already obsolete, so one connection-reset retry
-    // can collect the conflict response without retrying a valid mutation.
-    const stale = await api("PATCH", { user_id: memberId, expected_version: String(beforeRole.version), status: "inactive", reason: "Synthetic stale global status attempt" }, true, 1)
-    requireProof(stale.status() === 409 && (await stale.json()).error === "This record changed. Reload before saving.", "Expected stale-version conflict was not returned")
+    // Use the scoped HTTP client independently of the reused browser proxy connection.
+    const stale = { user_id: memberId, expected_version: String(beforeRole.version), status: "inactive", reason: "Synthetic stale global status attempt" }
+    await verifyOwnedStalePlatformConflict(appUrl, authorization, stale, ownedScope({ method: "PATCH", payload: stale }))
     const afterStale = await read(memberId)
     requireProof(afterStale.status === current.status && afterStale.role === current.role && String(afterStale.version) === String(current.version) && (await audits(memberId)).length === auditCount, "Stale platform request changed state or audit")
     await openUsers()

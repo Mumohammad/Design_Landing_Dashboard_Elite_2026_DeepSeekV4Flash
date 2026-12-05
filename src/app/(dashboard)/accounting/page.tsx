@@ -8,7 +8,7 @@ import { LocalizedText } from "@/components/localized-text"
 import { printReportFromGesture } from "@/lib/accounting/report-print"
 import { ZatcaDryRunCard } from "./components/zatca-dry-run-card"
 import { Fragment, Suspense, useCallback, useEffect, useRef, useState } from "react"
-import { usePathname, useRouter, useSearchParams } from "next/navigation"
+import { useSearchParams } from "next/navigation"
 import { useActionState } from "react"
 import { createClient } from "@/lib/supabase/client"
 import { useTranslation } from "@/hooks/use-translation"
@@ -414,8 +414,6 @@ export default function AccountingPage() {
 function AccountingPageContent() {
   const { t, locale } = useTranslation()
   const ar = locale === "ar"
-  const router = useRouter()
-  const pathname = usePathname()
   const searchParams = useSearchParams()
   const requestedTab = searchParams.get("tab")
   const tab = requestedTab && ACCOUNTING_TABS.has(requestedTab) ? requestedTab : "journal"
@@ -1356,12 +1354,12 @@ function AccountingPageContent() {
 
       <Tabs dir={ar ? "rtl" : "ltr"} value={tab} onValueChange={value => {
         if (!ACCOUNTING_TABS.has(value) || value === tab) return
-        const params = new URLSearchParams(searchParams.toString())
+        const url = new URL(window.location.href)
+        const params = url.searchParams
         if (value === "journal") params.delete("tab")
         else params.set("tab", value)
-        const query = params.toString()
         setIsLoading(true); setLoadError(false); ledger.setSearch(""); ledger.reload()
-        router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
+        window.history.replaceState(null, "", url)
       }}>
         <FinanceTabsList activeValue={tab} label={ar ? "عمليات المحاسبة" : "Accounting workflows"}>
           <TabsTrigger value="journal" className={financeTabClass}><BookOpenText className="h-4 w-4" />{ar ? "قيود اليومية" : "Journal"}</TabsTrigger>

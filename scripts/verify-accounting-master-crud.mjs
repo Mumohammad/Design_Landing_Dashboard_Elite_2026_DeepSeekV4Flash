@@ -29,8 +29,19 @@ export async function verifyAccountingMasters(page,admin,tenantId,appUrl){
  const seed=async(table,rows)=>{const saved=[];for(let n=0;n<rows.length;n+=100){const batch=rows.slice(n,n+100),result=await admin.from(table).insert(batch).select('id');if(result.error||result.data?.length!==batch.length)throw Error('Synthetic master seed failed');saved.push(...result.data.map(row=>row.id))}return saved}
  const go=async(tab,lang='en',target=page)=>{
   await target.goto(appUrl+'/accounting?lang='+lang,{waitUntil:'domcontentloaded'})
-  await target.getByRole('tab',{name:tab,exact:true}).click()
-  const master=target.getByTestId(tab==='Customers'||tab==='العملاء'?'customers-master':tab==='Suppliers'||tab==='الموردون'?'suppliers-master':'accounts-master')
+  await expect(target.locator('html')).toHaveAttribute('lang',lang)
+  const trigger=target.getByRole('tab',{name:tab,exact:true})
+  const tabKey=tab==='Customers'||tab==='العملاء'?'customers':tab==='Suppliers'||tab==='الموردون'?'suppliers':'accounts'
+  const master=target.getByTestId(tabKey+'-master')
+  const serverNavigation = url => url.origin===appUrl && url.pathname==='/accounting' && url.searchParams.get('tab')===tabKey
+  const blockServerNavigation = route => route.abort('failed')
+  // Switching an already loaded workspace tab must work without an RSC navigation.
+  await target.route(serverNavigation,blockServerNavigation)
+  try {
+   await trigger.click()
+   await expect(trigger).toHaveAttribute('aria-selected','true')
+   await expect(target).toHaveURL(url=>url.searchParams.get('tab')===tabKey&&url.searchParams.get('lang')===lang)
+  } finally { await target.unroute(serverNavigation,blockServerNavigation) }
   await expect(master).toBeVisible()
   return master
  }
