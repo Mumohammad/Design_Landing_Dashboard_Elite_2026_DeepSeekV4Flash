@@ -61,10 +61,22 @@ export async function verifyAccountingMasters(page,admin,tenantId,appUrl){
   await search(master).fill(needle);await expect(master.locator('tbody tr')).toHaveCount(1);await expect(metrics.nth(0)).toHaveText('1201')
   const pattern='**/rest/v1/rpc/read_my_accounting_master_page';let intercepted=0
   const unavailable=async route=>{if(route.request().postDataJSON()?.p_kind!=='customers')return continueVerificationRoute(route);intercepted++;await route.fulfill({status:503,contentType:'application/json',body:'{"message":"Synthetic master unavailable"}'})}
-  routes.push([pattern,unavailable]);await page.route(pattern,unavailable);await search(master).fill('unavailable-'+tag)
+  const unavailableSearch='unavailable-'+tag
+  routes.push([pattern,unavailable]);await page.route(pattern,unavailable);await search(master).fill(unavailableSearch)
   const error=master.getByRole('alert').filter({hasText:'Could not load records and their totals'})
   await expect(error).toBeVisible();expect(intercepted).toBeGreaterThan(0);await expect(master.getByTestId('module-empty-state')).toHaveCount(0);await expect(metrics.nth(0)).toHaveText('—')
-  await page.unroute(pattern,unavailable);await error.getByRole('button',{name:'Retry',exact:true}).click();await expect(error).toHaveCount(0);await expect(master.getByTestId('module-empty-state')).toBeVisible();await search(master).fill(needle);await expect(master.locator('tbody tr')).toHaveCount(1)
+  await page.unroute(pattern,unavailable)
+  const [recovered]=await Promise.all([
+   page.waitForResponse(response=>{
+    const request=response.request()
+    if(request.method()!=='POST'||new URL(request.url()).pathname!=='/rest/v1/rpc/read_my_accounting_master_page')return false
+    const payload=request.postDataJSON()
+    return payload?.p_kind==='customers'&&payload?.p_search===unavailableSearch
+   }),
+   error.getByRole('button',{name:'Retry',exact:true}).click(),
+  ])
+  expect(recovered.ok()).toBe(true)
+  await expect(error).toHaveCount(0);await expect(master.getByTestId('module-empty-state')).toBeVisible();await search(master).fill(needle);await expect(master.locator('tbody tr')).toHaveCount(1)
   stage='complete and filtered CSV; explicit byte-limit failure'
   await search(master).fill('');await expect(master.locator('tbody tr')).toHaveCount(25)
   let csv=await downloadCsv(master);expect(csv.trim().split(/\r?\n/)).toHaveLength(1202);expect(csv).toContain('50%_')

@@ -269,13 +269,17 @@ export async function verifyExpensesOverview(page, admin, tenantId, appUrl) {
       await dialog.getByRole('button',{name:'Save expense',exact:true}).click()
       await expect(dialog).toBeHidden()
       await search.fill(vendor);await expect(rows).toHaveCount(1)
+      const persisted=await admin.from('expenses').select('id').eq('tenant_id',tenantId).eq('vendor',vendor).single()
+      if(persisted.error)throw Error('VAT expense persistence unavailable')
       await rows.getByRole('button',{name:'Approve expense',exact:true}).click()
       await expect(dialog.locator('#exp-vat-rate')).toHaveValue(String(test.rate))
       await expect(dialog.locator('#exp-recover')).toHaveValue(test.classification)
       await dialog.getByRole('button',{name:'Approve',exact:true}).click()
+      await expect.poll(async()=>{
+        const saved=await admin.from('expenses').select('is_approved').eq('tenant_id',tenantId).eq('id',persisted.data.id).single()
+        return saved.data?.is_approved
+      },{timeout:60_000}).toBe(true)
       await expect(dialog).toBeHidden()
-      const persisted=await admin.from('expenses').select('id').eq('tenant_id',tenantId).eq('vendor',vendor).single()
-      if(persisted.error)throw Error('VAT expense persistence unavailable')
       await verifyPosting(persisted.data.id,100,test.vat,test.total,'expenses',null,test.classification)
     }
     stage='rejection commit with lost response and safe retry'

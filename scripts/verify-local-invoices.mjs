@@ -46,11 +46,14 @@ export async function verifyInvoiceCrud(page, admin, tenantId, appUrl) {
     await dialog.getByLabel(/Unit price|سعر الوحدة/).fill("10")
     await expect(dialog.getByText("11.50", { exact: true })).toBeVisible()
     await dialog.getByRole("button", { name: /Save draft|حفظ المسودة/ }).click()
-    await expect(dialog).toBeHidden()
     stage = "verify persisted edit"
-    const edited = await readInvoice()
-    if (edited.error || edited.data.id !== created.data.id || Number(edited.data.total) !== 11.5 ||
-        edited.data.updated_at === created.data.updated_at) throw new Error("Invoice update persistence mismatch")
+    await expect.poll(async () => {
+      const edited = await readInvoice()
+      if (edited.error) return null
+      return { id: edited.data.id, total: Number(edited.data.total), changed: edited.data.updated_at !== created.data.updated_at }
+    }, { timeout: 60_000 }).toEqual({ id: created.data.id, total: 11.5, changed: true })
+    stage = "edited draft confirmation closes"
+    await expect(dialog).toBeHidden()
 
     stage = "mobile layout"
     await page.setViewportSize({ width: 375, height: 812 })

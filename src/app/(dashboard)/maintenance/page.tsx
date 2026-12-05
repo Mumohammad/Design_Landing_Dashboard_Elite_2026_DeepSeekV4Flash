@@ -7,7 +7,7 @@ import { readDeepLinkQuery } from "@/hooks/use-table-page"
 // the per-vehicle odometer dialog live here; mutations ride the server
 // actions (requirePermission + audit + revalidation).
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { Wrench, Clock, CheckCircle2, Car, Plus, Download, Gauge, Pencil, Play, XCircle, CheckCheck, Archive } from "lucide-react"
 import { fetchFleetRows } from "@/lib/vehicles/query-pages"
@@ -31,6 +31,7 @@ import {
 import { OdometerDialog } from "./components/odometer-dialog"
 
 const PAGE_SIZE = 25
+const LOAD_TIMEOUT_MS = 20_000
 
 export default function MaintenancePage() {
   const { t } = useTranslation()
@@ -60,57 +61,85 @@ export default function MaintenancePage() {
   const [activeEvent, setActiveEvent] = useState<MaintenanceEventRow | null>(null)
   const [odometerVehicle, setOdometerVehicle] = useState<{ id: string; label: string } | null>(null)
   const [startingId, setStartingId] = useState<string | null>(null)
+  const activeRead = useRef<AbortController | null>(null)
 
   const loadData = useCallback(async () => {
+    activeRead.current?.abort()
+    const controller = new AbortController()
+    activeRead.current = controller
     setIsLoading(true)
     setLoadError(false)
-    const supabase = createClient()
-    const [eventsRes, vehiclesRes, driversRes, inMaintRes] = await Promise.all([
-      fetchFleetRows<MaintenanceEventRow>(()=>supabase
-        .from("vehicle_maintenance_events")
-        .select(
-          "id,version,vehicle_id,maintenance_type,status,reported_at,fault_description,provider,cost,parts_replaced,odometer_at_service,date_in,date_out,next_service_km,next_service_date,notes," +
-            "vehicle:vehicles(plate_number,make,model)," +
-            "driver:drivers(full_name_ar,full_name_en)"
-        )
-        .is("deleted_at", null)
-        .order("reported_at", { ascending: false })
-        .order("id")),
-      fetchFleetRows<VehicleOption>(()=>supabase
-        .from("vehicles")
-        .select("id,plate_number,make,model,odometer_current")
-        .is("deleted_at", null)
-        .order("plate_number", { ascending: true })
-        .order("id")),
-      fetchFleetRows<DriverOption>(()=>supabase
-        .from("drivers")
-        .select("id,full_name_ar,full_name_en")
-        .is("deleted_at", null)
-        .in("status", ["active", "on_leave"])
-        .order("full_name_ar", { ascending: true })
-        .order("id")),
-      supabase
-        .from("vehicles")
-        .select("id", { count: "exact", head: true })
-        .eq("status", "in_maintenance")
-        .is("deleted_at", null),
-    ])
-    if(eventsRes.error||vehiclesRes.error||driversRes.error||inMaintRes.error){setLoadError(true);setRows([]);setIsLoading(false);return}
-    setRows((eventsRes.data as unknown as MaintenanceEventRow[]) ?? [])
-    setVehicles((vehiclesRes.data as VehicleOption[]) ?? [])
-    setDrivers((driversRes.data as DriverOption[]) ?? [])
-    setVehiclesInMaintenance(inMaintRes.count ?? 0)
-    setIsLoading(false)
+    const timeout = setTimeout(() => controller.abort(), LOAD_TIMEOUT_MS)
+    try {
+      const supabase = createClient()
+      const { signal } = controller
+      const reads = Promise.all([
+        fetchFleetRows<MaintenanceEventRow>(() => supabase
+          .from("vehicle_maintenance_events")
+          .select(
+            "id,version,vehicle_id,maintenance_type,status,reported_at,fault_description,provider,cost,parts_replaced,odometer_at_service,date_in,date_out,next_service_km,next_service_date,notes," +
+              "vehicle:vehicles(plate_number,make,model)," +
+              "driver:drivers(full_name_ar,full_name_en)"
+          )
+          .is("deleted_at", null)
+          .order("reported_at", { ascending: false })
+          .order("id")
+          .abortSignal(signal)),
+        fetchFleetRows<VehicleOption>(() => supabase
+          .from("vehicles")
+          .select("id,plate_number,make,model,odometer_current")
+          .is("deleted_at", null)
+          .order("plate_number", { ascending: true })
+          .order("id")
+          .abortSignal(signal)),
+        fetchFleetRows<DriverOption>(() => supabase
+          .from("drivers")
+          .select("id,full_name_ar,full_name_en")
+          .is("deleted_at", null)
+          .in("status", ["active", "on_leave"])
+          .order("full_name_ar", { ascending: true })
+          .order("id")
+          .abortSignal(signal)),
+        supabase.from("vehicles")
+          .select("id", { count: "exact", head: true })
+          .eq("status", "in_maintenance")
+          .is("deleted_at", null)
+          .abortSignal(signal),
+      ])
+      // A request can stall before fetch starts while Supabase resolves Auth.
+      const cancelled = new Promise<never>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+      })
+      const [events, vehicleOptions, driverOptions, inMaintenance] = await Promise.race([reads, cancelled])
+      if (activeRead.current !== controller) return
+      if (events.error || vehicleOptions.error || driverOptions.error || inMaintenance.error) throw new Error("Maintenance read failed")
+
+      setRows(events.data ?? [])
+      setVehicles(vehicleOptions.data ?? [])
+      setDrivers(driverOptions.data ?? [])
+      setVehiclesInMaintenance(inMaintenance.count ?? 0)
+    } catch {
+      if (activeRead.current === controller) {
+        setLoadError(true)
+        setRows([])
+      }
+    } finally {
+      clearTimeout(timeout)
+      if (activeRead.current === controller) {
+        activeRead.current = null
+        setIsLoading(false)
+      }
+      controller.abort()
+    }
   }, [])
 
   useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      await loadData()
-      void cancelled
-    })()
+    const timer = setTimeout(() => void loadData(), 0)
     return () => {
-      cancelled = true
+      clearTimeout(timer)
+      const controller = activeRead.current
+      activeRead.current = null
+      controller?.abort()
     }
   }, [loadData])
 
