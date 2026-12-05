@@ -116,17 +116,18 @@ export async function verifyInvoiceReferenceAndPages(page,admin,tenantId,appUrl)
   const tabs=page.context().pages().length
   page.on('request',watch)
   try{
-   const response=page.waitForResponse(result=>matches(result.request()))
-   if(open)await open()
-   else {
+   if(!open){
     await invoiceRow(number).getByRole('button',{name:'Invoice actions '+number,exact:true}).click()
     await page.getByRole('menuitem',{name:'Print / Save PDF',exact:true}).click()
-    await page.getByRole('dialog').getByRole('button',{name:'Preview PDF',exact:true}).click()
    }
    const dialog=page.getByRole('dialog')
+   const trigger=open??(()=>dialog.getByRole('button',{name:'Preview PDF',exact:true}).click())
+   const [pdfResponse]=await Promise.all([
+    page.waitForResponse(result=>matches(result.request())),
+    trigger(),
+   ])
    await renderPdf(dialog)
    expect(page.context().pages()).toHaveLength(tabs)
-   const pdfResponse=await response
    expect(pdfResponse.ok()).toBe(true)
    expect(pdfResponse.headers()['content-type']).toContain('application/pdf')
    const generated=await admin.from('generated_documents').select('generated_data').eq('tenant_id',tenantId).eq('invoice_id',id).is('deleted_at',null).single()

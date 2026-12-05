@@ -24,9 +24,11 @@ export async function verifyVatPosition(page, admin, tenantId, appUrl) {
     if ((await admin.from('vat_adjustments').insert(adjustments)).error) throw Error('Adjustment fixture failed')
     stage = 'complete VAT browser/API totals'
     await page.goto(`${origin}/accounting?lang=en`)
-    const response = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/rest/v1/rpc/read_my_vat_position')
-    await page.getByRole('tab', { name: 'VAT', exact: true }).click()
-    const result = await (await response).json()
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/rest/v1/rpc/read_my_vat_position'),
+      page.getByRole('tab', { name: 'VAT', exact: true }).click(),
+    ])
+    const result = await response.json()
     expect(Number(result.output_vat)).toBe(61.50)
     expect(Number(result.recoverable_input_vat)).toBe(20.50)
     expect(Number(result.adjustments_output)).toBe(10.50)
@@ -44,7 +46,7 @@ export async function verifyVatPosition(page, admin, tenantId, appUrl) {
       stage = `${name} VAT summary read/retry`
       const fail = route => route.fulfill({ status, contentType: 'application/json', body })
       await page.route(pattern, fail)
-      await page.reload()
+      await page.reload({ waitUntil: 'domcontentloaded' })
       await page.getByRole('tab', { name: 'VAT', exact: true }).click()
       await expect(page.getByTestId('accounting-load-error')).toBeVisible()
       await expect(summary).toHaveCount(0)
