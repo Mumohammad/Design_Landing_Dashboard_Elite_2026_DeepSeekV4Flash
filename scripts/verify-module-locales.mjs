@@ -51,7 +51,7 @@ export async function verifyModuleLocales(page,backendUrl,appUrl){
    await page.getByRole("button",{name:"تغيير اللغة إلى العربية",exact:true}).first().click()
    await expect(page.locator("html")).toHaveAttribute("lang","ar")
    await expect(other.locator("html")).toHaveAttribute("lang","ar")
-   await expect(other.getByRole("heading",{name:"خطط بسيطة لأي حجم أسطول"})).toBeVisible()
+   await expect(other.getByRole("heading",{name:"خطط بحجم أسطولك.",exact:true})).toBeVisible()
    await page.getByRole("button",{name:"Switch language to English",exact:true}).first().click()
    await expect(other.locator("html")).toHaveAttribute("lang","en")
   }finally{await other.close()}
