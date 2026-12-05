@@ -54,7 +54,7 @@ CREATE FUNCTION pg_temp.fail_platform146_audit() RETURNS trigger LANGUAGE plpgsq
 CREATE TRIGGER fail_platform146_audit BEFORE INSERT ON public.audit_log FOR EACH ROW EXECUTE FUNCTION pg_temp.fail_platform146_audit();
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claims','{"role":"authenticated","sub":"14600000-0000-4000-8000-000000000001","aal":"aal2"}',true);
-SELECT throws_ok($$SELECT public.mutate_platform_user('role','14600000-0000-4000-8000-000000000104',1,'{"role":"admin","reason":"Stale version cannot overwrite"}')$$,'40001','PUM_STALE','stale expected version cannot overwrite a reviewed role change');
+SELECT throws_ok($$SELECT public.mutate_platform_user('role','14600000-0000-4000-8000-000000000104',1,'{"role":"admin","reason":"Stale version cannot overwrite"}')$$,'PT409','PUM_STALE','stale expected version returns a non-retryable conflict');
 SELECT throws_ok($$SELECT public.mutate_platform_user('role','14600000-0000-4000-8000-000000000104',2,'{"role":"accountant","reason":"Audit failure must rollback"}')$$,'P0001','Synthetic platform audit fault','audit failure aborts role and assignment replacement');
 RESET ROLE;
 SELECT is((SELECT role::text FROM public.users WHERE id='14600000-0000-4000-8000-000000000104'),'supervisor','failed audit preserves the previous role');

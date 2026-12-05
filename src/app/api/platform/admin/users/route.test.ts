@@ -26,6 +26,15 @@ describe('caller-bound platform user routes',()=>{
  it('requires a version and exactly one supported PATCH operation',async()=>{expect((await PATCH(request('PATCH',{user_id:U,role:'supervisor',reason:'Reviewed change'}))).status).toBe(400);expect((await PATCH(request('PATCH',{...change(),reset_password:true}))).status).toBe(400);expect((await PATCH(request('PATCH',{...change(),role:'general_manager'}))).status).toBe(400);expect(m.rpc).not.toHaveBeenCalled();});
  it('routes reviewed role changes through caller RPC without service writes',async()=>{expect((await PATCH(request('PATCH',change()))).status).toBe(200);expect(m.rpc).toHaveBeenCalledWith('mutate_platform_user',{p_action:'role',p_user_id:U,p_expected_version:'7',p_input:{role:'supervisor',reason:change().reason}});expect(m.from).not.toHaveBeenCalled();});
  it('returns a safe stale conflict without SQL details',async()=>{m.dbError={code:'40001',message:'PRIVATE SQL details'};const res=await PATCH(request('PATCH',change()));expect(res.status).toBe(409);expect(await res.text()).not.toContain('PRIVATE');});
+ it('maps the non-retryable stale-version SQL state to the reviewed conflict',async()=>{
+  m.dbError={code:'PT409',message:'PUM_STALE'};
+  const res=await PATCH(request('PATCH',change()));
+  expect(res.status).toBe(409);
+  const body=await res.json();
+  expect(body.error).toBe('This record changed. Reload before saving.');
+  expect(body.error_ar).toBeTruthy();
+  expect(JSON.stringify(body)).not.toContain('PUM_STALE');
+ });
  it('does not bypass deactivate-first when archive is rejected',async()=>{m.dbError={code:'55000',message:'PUM_DEACTIVATE_FIRST'};expect((await DELETE(request('DELETE',{user_id:U,expected_version:7,reason:'Archive reviewed account'}))).status).toBe(409);expect(m.rpc).toHaveBeenCalledTimes(1);expect(m.from).not.toHaveBeenCalled();});
  it('never claims reset delivery on provider rejection',async()=>{m.providerError={message:'PRIVATE provider rejection'};const res=await PATCH(request('PATCH',reset()));expect(res.status).toBe(503);expect(await res.text()).not.toContain('PRIVATE');expect(m.reset).toHaveBeenCalledWith('target@example.test',{redirectTo:'https://dashboard.example.test/auth/confirm'});});
  it('reports a recovery request acknowledgement rather than delivery',async()=>{const res=await PATCH(request('PATCH',reset()));expect(res.status).toBe(200);expect(await res.json()).toMatchObject({success:true,delivery:'requested'});expect(m.rpc).toHaveBeenCalledWith('mutate_platform_user',expect.objectContaining({p_action:'reset_request'}));});

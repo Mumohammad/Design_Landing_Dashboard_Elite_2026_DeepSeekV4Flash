@@ -29,7 +29,7 @@ const archiveSchema = z.object({user_id:z.uuid(),expected_version:version,reason
 const failure = (error:string,status=503,errorAr='تعذر إكمال العملية. تحقق من الحالة ثم حاول مجدداً.') => NextResponse.json({error,error_ar:errorAr},{status});
 function dbFailure(error:{code?:string;message?:string}|null) {
   if(error?.code==='42501')return failure('This account is protected or you no longer have permission.',403,'هذا الحساب محمي أو لم تعد لديك صلاحية لإجراء العملية.');
-  if(error?.code==='40001')return failure('This record changed. Reload before saving.',409,'تم تعديل السجل. أعد تحميل البيانات قبل الحفظ.');
+  if(error?.code==='40001'||(error?.code==='PT409'&&error.message==='PUM_STALE'))return failure('This record changed. Reload before saving.',409,'تم تعديل السجل. أعد تحميل البيانات قبل الحفظ.');
   if(error?.message==='PUM_LAST_OWNER')return failure('The last active general manager must remain available.',409,'يجب الإبقاء على مدير عام نشط واحد على الأقل.');
   if(error?.message==='PUM_DEACTIVATE_FIRST')return failure('Deactivate the account before archiving it.',409,'أوقف تفعيل الحساب قبل أرشفته.');
   if(error?.code==='23505')return failure('An account or pending invitation already uses this email.',409,'يوجد حساب أو دعوة سارية بهذا البريد.');

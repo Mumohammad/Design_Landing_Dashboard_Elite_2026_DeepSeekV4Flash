@@ -40,7 +40,8 @@ export async function verifyAccountingMasters(page,admin,tenantId,appUrl){
   try {
    await trigger.click()
    await expect(trigger).toHaveAttribute('aria-selected','true')
-   await expect(target).toHaveURL(url=>url.searchParams.get('tab')===tabKey&&url.searchParams.get('lang')===lang)
+   await expect(target).toHaveURL(url=>url.searchParams.get('tab')===tabKey)
+   await expect(target.locator('html')).toHaveAttribute('lang',lang)
   } finally { await target.unroute(serverNavigation,blockServerNavigation) }
   await expect(master).toBeVisible()
   return master

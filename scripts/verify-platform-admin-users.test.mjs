@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { verifyPlatformAdminUsers, assertOwnedPlatformMutation, forwardOwnedPlatformMutation, createOwnedPlatformIntentRecorder, verifyOwnedStalePlatformConflict } from "./verify-platform-admin-users.mjs"
+import { verifyPlatformAdminUsers, assertOwnedPlatformMutation, forwardOwnedPlatformMutation, createOwnedPlatformIntentRecorder } from "./verify-platform-admin-users.mjs"
 
 const backend = "https://viowrovartosrkqukjxy.supabase.co"
 const app = "https://elite-dashboard-fixture-elitesaasc-5643.vercel.app"
@@ -82,38 +82,6 @@ test('failed durable intent persistence prevents provider creation',async()=>{le
 const memberEdit={user_id:scopeBase.memberUserId,expected_version:2,reason:'Synthetic role review',role:'supervisor'}
 for(const [name,data]of[['foreign user',{...memberEdit,user_id:mutationId(99)}],['Auth ID instead of public profile',{...memberEdit,user_id:actor}],['role elevation',{...memberEdit,role:'admin'}],['unreviewed expected version',{...memberEdit,expected_version:3}],['unreviewed reason',{...memberEdit,reason:'Changed reason'}],['unknown operation',{...memberEdit,deleted_at:'2026-10-26'}]])test('reviewed platform mutation blocks '+name+' before forwarding',async()=>{let forwarded=false;await assert.rejects(()=>forwardOwnedPlatformMutation('PATCH',data,{...scopeBase,intent:{method:'PATCH',payload:memberEdit}},{forward:async()=>{forwarded=true}}),/platform|Platform/);assert.equal(forwarded,false)})
 test('owned member role/status/archive plans remain allowed',()=>{for(const [method,payload]of[['PATCH',memberEdit],['PATCH',{user_id:scopeBase.memberUserId,expected_version:2,reason:'Status review',status:'inactive'}],['DELETE',{user_id:scopeBase.memberUserId,expected_version:3,reason:'Archive owned fixture'}]])assert.equal(assertOwnedPlatformMutation(method,payload,{...scopeBase,intent:{method,payload}}),null)})
-
-test("stale platform verification demands the exact reviewed conflict from HTTP", async () => {
-  const payload = { user_id: scopeBase.memberUserId, expected_version: "2", status: "inactive", reason: "Synthetic stale global status attempt" }
-  const scope = { ...scopeBase, intent: { method: "PATCH", payload } }
-  const authorization = "Bearer synthetic-verification-token"
-  const responses = [
-    [Response.json({ error: "This record changed. Reload before saving." }, { status: 409 }), true],
-    [Response.json({ error: "Different conflict" }, { status: 409 }), false],
-    [Response.json({ success: true }), false],
-  ]
-  for (const [response, expected] of responses) {
-    let requests = 0
-    const request = async (url, options, appUrl) => {
-      requests++
-      assert.equal(url, app + "/api/platform/admin/users")
-      assert.equal(appUrl, app)
-      assert.equal(options.method, "PATCH")
-      assert.equal(new Headers(options.headers).get("authorization"), authorization)
-      assert.deepEqual(JSON.parse(options.body), payload)
-      assert.ok(options.signal instanceof AbortSignal)
-      return response
-    }
-    const probe = verifyOwnedStalePlatformConflict(app, authorization, payload, scope, request)
-    if (expected) await probe
-    else await assert.rejects(probe, /Expected stale-version conflict/)
-    assert.equal(requests, 1)
-  }
-  await assert.rejects(
-    verifyOwnedStalePlatformConflict(app, authorization, { ...payload, expected_version: "3" }, scope, async () => assert.fail("Unreviewed payload reached HTTP")),
-    /declared operation/,
-  )
-})
 test('intentional server-side rejection probes remain bounded to owned IDs',()=>{const cases=[{user_id:scopeBase.memberUserId,expected_version:2,role:'supervisor'},{user_id:scopeBase.memberUserId,expected_version:2,reason:'x',role:'supervisor'},{user_id:scopeBase.memberUserId,expected_version:2,reason:'Combined reset probe',role:'supervisor',reset_password:true},{user_id:scopeBase.actorUserId,expected_version:3,reason:'Synthetic protected actor denial',status:'inactive'},{user_id:scopeBase.ownerUserId,expected_version:1,reason:'Synthetic last owner protection',role:'supervisor'}];for(const payload of cases)assert.equal(assertOwnedPlatformMutation('PATCH',payload,{...scopeBase,intent:{method:'PATCH',payload}}),null)})
 
 test('concurrent platform creation binds one request before durable intent awaits',async()=>{
