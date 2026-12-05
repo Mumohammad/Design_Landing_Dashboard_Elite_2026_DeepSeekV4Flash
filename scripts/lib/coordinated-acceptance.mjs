@@ -3,7 +3,7 @@ import path from 'node:path'
 import {spawn,spawnSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {StringDecoder} from 'node:string_decoder'
-import {setTimeout} from 'node:timers/promises'
+import {setTimeout as delay} from 'node:timers/promises'
 import {createClient} from '@supabase/supabase-js'
 import {writeReleaseEvidence} from './write-release-evidence.mjs'
 import {verificationFetch,redactVerificationText} from './verification-access.mjs'
@@ -55,7 +55,7 @@ export async function provisionAcceptanceCompany(admin, authUserId, fixtureId) {
  // PostgreSQL explicitly cancelled this atomic statement. An uncertain HTTP
  // outcome goes to the owned recovery path because it may already have committed.
  if (result.error?.code === '57014') {
-  await setTimeout(500)
+  await delay(500)
   result = await provision()
  }
  if (result.error || !uuid(result.data?.id)) throw Error('Company fixture failed')
