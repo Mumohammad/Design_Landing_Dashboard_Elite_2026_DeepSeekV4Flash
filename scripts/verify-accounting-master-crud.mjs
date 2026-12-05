@@ -1,3 +1,4 @@
+import {continueVerificationRoute,forwardVerificationRoute,verificationFetch} from './lib/verification-access.mjs'
 import { expect as baseExpect } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 const expect=baseExpect.configure({timeout:30_000})
@@ -5,10 +6,12 @@ const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const minor=value=>{const text=String(value);if(!/^\d+(?:\.\d{1,2})?$/.test(text))throw Error('Exact synthetic amount unavailable');const[a,b='']=text.split('.');return BigInt(a)*100n+BigInt(b.padEnd(2,'0'))}
 
 /** Pure guard, also tested without browser/database credentials. */
-export async function assertAccountingMasterTestTarget(databaseUrl,appUrl,expectedCommit,fetcher=fetch){
+export async function assertAccountingMasterTestTarget(databaseUrl,appUrl,expectedCommit,fetcher=(input,options)=>verificationFetch(input,options,appUrl)){
  const database=new URL(databaseUrl),target=new URL(appUrl)
  if(database.origin!=='https://viowrovartosrkqukjxy.supabase.co'||database.pathname!=='/'||database.username||database.password||database.search||database.hash||target.protocol!=='https:'||!/^elite-dashboard-[a-z0-9]+-elitesaasc-5643\.vercel\.app$/.test(target.hostname)||target.port||target.pathname!=='/'||target.username||target.password||target.search||target.hash||!/^[0-9a-f]{40}$/.test(expectedCommit??''))throw Error('Exact isolated master acceptance target required')
- const response=await fetcher(target.origin+'/api/health',{redirect:'manual',signal:AbortSignal.timeout(20_000)}),health=await response.json()
+ const response=await fetcher(target.origin+'/api/health',{redirect:'manual',signal:AbortSignal.timeout(20_000)})
+ if(response.status!==200)throw Error('Healthy exact-commit staging isolation required')
+ let health;try{health=await response.json()}catch{throw Error('Valid staging health JSON required')}
  const landing=await fetcher(target.origin+'/landing',{redirect:'manual',signal:AbortSignal.timeout(20_000)}),policy=landing.headers.get('content-security-policy')??''
  const connect=(policy.split(';').map(value=>value.trim()).find(value=>value.startsWith('connect-src '))??'').split(/\s+/).slice(1)
  if(!response.ok||health.version!==expectedCommit||health.status!=='healthy'||landing.status!==200||!connect.includes(database.origin)||policy.includes('wwfnsbilmyxeawgzicmv')||connect.includes('*')||connect.includes('https://*.supabase.co'))throw Error('Healthy exact-commit staging isolation required')
@@ -24,26 +27,56 @@ export async function verifyAccountingMasters(page,admin,tenantId,appUrl){
  const read=async(table,where,columns='*')=>{let query=admin.from(table).select(columns).eq('tenant_id',tenantId);for(const[key,value]of Object.entries(where))query=query.eq(key,value);const result=await query.single();if(result.error)throw Error('Owned master read failed: '+table);return result.data}
  const count=async(table,where={})=>{let query=admin.from(table).select('id',{count:'exact',head:true}).eq('tenant_id',tenantId);for(const[key,value]of Object.entries(where))query=query.eq(key,value);const result=await query;if(result.error||result.count===null)throw Error('Owned master count failed');return result.count}
  const seed=async(table,rows)=>{const saved=[];for(let n=0;n<rows.length;n+=100){const batch=rows.slice(n,n+100),result=await admin.from(table).insert(batch).select('id');if(result.error||result.data?.length!==batch.length)throw Error('Synthetic master seed failed');saved.push(...result.data.map(row=>row.id))}return saved}
- const go=async(tab,lang='en',target=page)=>{await target.goto(appUrl+'/accounting?lang='+lang);await target.getByRole('tab',{name:tab,exact:true}).click();return target.getByTestId(tab==='Customers'||tab==='العملاء'?'customers-master':tab==='Suppliers'||tab==='الموردون'?'suppliers-master':'accounts-master')}
+ const go=async(tab,lang='en',target=page)=>{
+  await target.goto(appUrl+'/accounting?lang='+lang,{waitUntil:'domcontentloaded'})
+  await expect(target.locator('html')).toHaveAttribute('lang',lang)
+  const trigger=target.getByRole('tab',{name:tab,exact:true})
+  const tabKey=tab==='Customers'||tab==='العملاء'?'customers':tab==='Suppliers'||tab==='الموردون'?'suppliers':'accounts'
+  const master=target.getByTestId(tabKey+'-master')
+  const serverNavigation = url => url.origin===appUrl && url.pathname==='/accounting' && url.searchParams.get('tab')===tabKey
+  const blockServerNavigation = route => route.abort('failed')
+  // Switching an already loaded workspace tab must work without an RSC navigation.
+  await target.route(serverNavigation,blockServerNavigation)
+  try {
+   await trigger.click()
+   await expect(trigger).toHaveAttribute('aria-selected','true')
+   await expect(target).toHaveURL(url=>url.searchParams.get('tab')===tabKey)
+   await expect(target.locator('html')).toHaveAttribute('lang',lang)
+  } finally { await target.unroute(serverNavigation,blockServerNavigation) }
+  await expect(master).toBeVisible()
+  return master
+ }
  const search=master=>master.getByRole('textbox',{name:/^(Search code, name, phone or email|Search account code or name|ابحث بالرمز أو الاسم أو الهاتف أو البريد|ابحث برمز الحساب أو الاسم)$/,exact:true})
  const row=(master,text)=>master.locator('tbody tr').filter({hasText:text})
  const save=dialog=>dialog.getByRole('button',{name:/^(Save|حفظ)$/,exact:true}).click()
  const downloadCsv=async(master)=>{const waiting=page.waitForEvent('download');await master.getByRole('button',{name:'Export CSV',exact:true}).click();const download=await waiting,stream=await download.createReadStream();if(!stream)throw Error('Master export stream unavailable');const chunks=[];for await(const chunk of stream)chunks.push(Buffer.from(chunk));return Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/,'')}
- const loss=async(marker)=>{let lost=false,failed=false;const ids=[];const pattern='**/accounting*';const handler=async route=>{const request=route.request(),body=request.postData()??'';if(request.method()!=='POST'||!request.headers()['next-action']||!body.includes(marker))return route.continue();const id=/request_id[\\"\s:]{1,12}([0-9a-f-]{36})/i.exec(body)?.[1];ids.push(id);if(lost)return route.continue();lost=true;try{const response=await route.fetch({timeout:60_000});if(!response.ok())failed=true;await route.abort('failed')}catch{failed=true;await route.abort('failed').catch(()=>{})}};routes.push([pattern,handler]);await page.route(pattern,handler);return{assert:()=>{expect(lost).toBe(true);expect(failed).toBe(false);expect(ids.length).toBe(2);expect(ids[0]).toMatch(uuid);expect(ids[1]).toBe(ids[0])},close:()=>page.unroute(pattern,handler)}}
+ const loss=async(marker)=>{let lost=false,failed=false;const ids=[];const pattern='**/accounting*';const handler=async route=>{const request=route.request(),body=request.postData()??'';if(request.method()!=='POST'||!request.headers()['next-action']||!body.includes(marker))return continueVerificationRoute(route);const id=/request_id[\\"\s:]{1,12}([0-9a-f-]{36})/i.exec(body)?.[1];ids.push(id);if(lost)return continueVerificationRoute(route);lost=true;try{const response=await forwardVerificationRoute(route,{timeout:60_000});if(!response.ok())failed=true;await route.abort('failed')}catch{failed=true;await route.abort('failed').catch(()=>{})}};routes.push([pattern,handler]);await page.route(pattern,handler);return{assert:()=>{expect(lost).toBe(true);expect(failed).toBe(false);expect(ids.length).toBe(2);expect(ids[0]).toMatch(uuid);expect(ids[1]).toBe(ids[0])},close:()=>page.unroute(pattern,handler)}}
  try{
   const customerIds=await seed('customers',Array.from({length:1201},(_,index)=>({tenant_id:tenantId,customer_code:'M'+tag+String(index).padStart(4,'0'),name_ar:'عميل اختبار '+index,name_en:index===1200?needle:'Master fixture '+tag+' '+index,credit_limit:'12.34',is_active:index!==1200,tax_number:index===0?'300000000000003':null})))
   const accountIds=await seed('chart_of_accounts',Array.from({length:60},(_,index)=>({tenant_id:tenantId,account_code:String(870000+index),name_ar:'أصل اختبار '+index,name_en:'Master asset '+tag+' '+index,account_type:'asset',normal_balance:'debit'})))
   stage='complete master pages, literal search, global metrics and truthful retry'
-  let master=await go('Customers'),metrics=master.locator('div.text-2xl.font-bold')
+  let master=await go('Customers'),metrics=master.getByTestId('module-kpi-value')
   await expect(master.locator('tbody tr')).toHaveCount(25);await expect(metrics.nth(0)).toHaveText('1201');await expect(metrics.nth(1)).toHaveText('1200');await expect(metrics.nth(2)).toHaveText('1');await expect(metrics.nth(3)).toHaveText('12.34')
   await master.getByRole('button',{name:'Next page',exact:true}).click();await expect(master).toContainText('Page 2 of 49')
   await search(master).fill(needle);await expect(master.locator('tbody tr')).toHaveCount(1);await expect(metrics.nth(0)).toHaveText('1201')
   const pattern='**/rest/v1/rpc/read_my_accounting_master_page';let intercepted=0
-  const unavailable=async route=>{if(route.request().postDataJSON()?.p_kind!=='customers')return route.continue();intercepted++;await route.fulfill({status:503,contentType:'application/json',body:'{"message":"Synthetic master unavailable"}'})}
-  routes.push([pattern,unavailable]);await page.route(pattern,unavailable);await search(master).fill('unavailable-'+tag)
+  const unavailable=async route=>{if(route.request().postDataJSON()?.p_kind!=='customers')return continueVerificationRoute(route);intercepted++;await route.fulfill({status:503,contentType:'application/json',body:'{"message":"Synthetic master unavailable"}'})}
+  const unavailableSearch='unavailable-'+tag
+  routes.push([pattern,unavailable]);await page.route(pattern,unavailable);await search(master).fill(unavailableSearch)
   const error=master.getByRole('alert').filter({hasText:'Could not load records and their totals'})
   await expect(error).toBeVisible();expect(intercepted).toBeGreaterThan(0);await expect(master.getByTestId('module-empty-state')).toHaveCount(0);await expect(metrics.nth(0)).toHaveText('—')
-  await page.unroute(pattern,unavailable);await error.getByRole('button',{name:'Retry',exact:true}).click();await expect(error).toHaveCount(0);await expect(master.getByTestId('module-empty-state')).toBeVisible();await search(master).fill(needle);await expect(master.locator('tbody tr')).toHaveCount(1)
+  await page.unroute(pattern,unavailable)
+  const [recovered]=await Promise.all([
+   page.waitForResponse(response=>{
+    const request=response.request()
+    if(request.method()!=='POST'||new URL(request.url()).pathname!=='/rest/v1/rpc/read_my_accounting_master_page')return false
+    const payload=request.postDataJSON()
+    return payload?.p_kind==='customers'&&payload?.p_search===unavailableSearch
+   }),
+   error.getByRole('button',{name:'Retry',exact:true}).click(),
+  ])
+  expect(recovered.ok()).toBe(true)
+  await expect(error).toHaveCount(0);await expect(master.getByTestId('module-empty-state')).toBeVisible();await search(master).fill(needle);await expect(master.locator('tbody tr')).toHaveCount(1)
   stage='complete and filtered CSV; explicit byte-limit failure'
   await search(master).fill('');await expect(master.locator('tbody tr')).toHaveCount(25)
   let csv=await downloadCsv(master);expect(csv.trim().split(/\r?\n/)).toHaveLength(1202);expect(csv).toContain('50%_')
@@ -54,23 +87,28 @@ export async function verifyAccountingMasters(page,admin,tenantId,appUrl){
   for(let n=0;n<300;n+=100)if((await admin.from('customers').update({address:null}).eq('tenant_id',tenantId).in('id',customerIds.slice(n,n+100))).error)throw Error('Owned export-size fixture restore failed')
   stage='customer and supplier real CRUD, reviewed stale denial, response-loss replay'
   for(const[kind,tab,label]of [['customers','Customers','customer'],['suppliers','Suppliers','supplier']]){
+   stage='open '+label+' master for CRUD'
    master=await go(tab);const code=(kind==='customers'?'C':'S')+tag+'UI',english='UI '+label+' '+tag
+   stage='create '+label+' and verify save replay'
    await master.getByRole('button',{name:'Add '+label,exact:true}).click();let dialog=page.getByRole('dialog',{name:'Add '+label,exact:true})
    await dialog.locator('#party-code').fill(code);await dialog.locator('#party-ar').fill('سجل اختبار '+label);await dialog.locator('#party-en').fill(english);await dialog.locator('#party-limit').fill('77.77')
    let transport;if(kind==='customers'){transport=await loss(english);await save(dialog);await expect(dialog.getByRole('alert')).toContainText('Retry with unchanged details');expect(await count(kind,{[kind==='customers'?'customer_code':'supplier_code']:code})).toBe(1)}
    await save(dialog);await expect(dialog).toBeHidden();if(transport){transport.assert();await transport.close()}
    const record=await read(kind,{[kind==='customers'?'customer_code':'supplier_code']:code});expect(minor(record.credit_limit)).toBe(7777n)
    await search(master).fill(code);await expect(row(master,code)).toHaveCount(1);await expect(row(master,code).getByTestId('party-primary-name')).toHaveText(english)
-   let stale;if(kind==='customers'){stale=await page.context().newPage();tabs.push(stale);const other=await go(tab,'en',stale);await search(other).fill(code);await row(other,code).getByRole('button',{name:'Edit',exact:true}).click()}
+   stage='review and edit '+label
+   let stale;if(kind==='customers'){stage='open customer master in a second tab for stale review';stale=await page.context().newPage();tabs.push(stale);const other=await go(tab,'en',stale);await search(other).fill(code);await row(other,code).getByRole('button',{name:'Edit',exact:true}).click();stage='edit customer and reject stale review'}
    await row(master,code).getByRole('button',{name:'Edit',exact:true}).click();dialog=page.getByRole('dialog',{name:'Edit '+label,exact:true});await dialog.locator('#party-en').fill(english+' edited');await save(dialog);await expect(dialog).toBeHidden();expect((await read(kind,{id:record.id})).name_en).toBe(english+' edited')
    if(stale){const review=stale.getByRole('dialog');await review.locator('#party-en').fill('Stale change '+tag);await save(review);await expect(review.getByRole('alert')).toBeVisible();expect((await read(kind,{id:record.id})).name_en).toBe(english+' edited');await stale.close()}
+   stage='deactivate and reactivate '+label
    await row(master,code).getByRole('button',{name:'Deactivate',exact:true}).click();await expect(row(master,code).getByRole('button',{name:'Activate',exact:true})).toBeVisible();expect((await read(kind,{id:record.id})).is_active).toBe(false)
    await row(master,code).getByRole('button',{name:'Activate',exact:true}).click();await expect(row(master,code).getByRole('button',{name:'Deactivate',exact:true})).toBeVisible();expect((await read(kind,{id:record.id})).is_active).toBe(true)
+   stage='archive '+label+' and verify audit'
    await row(master,code).getByRole('button',{name:'Archive',exact:true}).click();dialog=page.getByRole('dialog',{name:'Archive record',exact:true});await dialog.getByRole('button',{name:'Archive',exact:true}).click();await expect(dialog).toBeHidden();await expect(master.getByTestId('module-empty-state')).toBeVisible();expect((await read(kind,{id:record.id})).deleted_at).toBeTruthy()
    const audit=await admin.from('audit_log').select('id').eq('tenant_id',tenantId).eq('entity_id',record.id);if(audit.error||audit.data.length!==5)throw Error('Master CRUD audit was missing or duplicated')
   }
   stage='account create/edit, complete parents and joined labels, cycle exclusion'
-  master=await go('Accounts');await expect(master.locator('div.text-2xl.font-bold').nth(0)).toHaveText('88');await master.getByRole('button',{name:'Add account',exact:true}).click();let dialog=page.getByRole('dialog',{name:'Add account',exact:true})
+  master=await go('Accounts');await expect(master.getByTestId('module-kpi-value').nth(0)).toHaveText('88');await master.getByRole('button',{name:'Add account',exact:true}).click();let dialog=page.getByRole('dialog',{name:'Add account',exact:true})
   await dialog.locator('#coa-code').fill('886001');await dialog.locator('#coa-ar').fill('حساب واجهة اختبار');await dialog.locator('#coa-en').fill('UI chart '+tag)
   let picker=dialog.getByTestId('coa-parent-picker');await picker.getByRole('searchbox').fill('870059');await expect(picker.getByRole('option',{name:/870059/})).toHaveAttribute('value',accountIds[59]);await picker.getByRole('combobox').selectOption(accountIds[59])
   const chartTransport=await loss('UI chart '+tag);await save(dialog);await expect(dialog.getByRole('alert')).toContainText('Retry with unchanged details');await save(dialog);await expect(dialog).toBeHidden();chartTransport.assert();await chartTransport.close()

@@ -4,7 +4,7 @@ import { KEYUTIL, KJUR } from "jsrsasign"
 import { buildZatcaUblInvoice, type ZatcaInvoiceData } from "./zatca-ubl"
 import { buildSigningInput, computeInvoiceHash, generateZatcaKeyPair, genesisPiH, verifyZatcaPayload } from "./zatca-crypto"
 import { decodeZatcaPhase2Qr } from "./zatca-phase2-qr"
-import { certificateDigest, certificateIssuerName, readZatcaQrSource, signZatcaInvoice, zatcaQrTimestamp, ZatcaSigningError } from "./zatca-signer"
+import { assertZatcaSignedInvoice, certificateDigest, certificateIssuerName, readZatcaQrSource, signZatcaInvoice, zatcaQrTimestamp, ZatcaSigningError } from "./zatca-signer"
 
 function syntheticCredential() {
   const kp = generateZatcaKeyPair()
@@ -36,6 +36,21 @@ function invoice(kind: "simplified" | "standard"): ZatcaInvoiceData {
 }
 
 describe("ZATCA XAdES signer", () => {
+  it("rejects final XML with a substituted signature, certificate or QR", () => {
+    const { kp, certificateBase64 } = syntheticCredential()
+    const signed = signZatcaInvoice({ environment: "sandbox", kind: "standard", unsignedXml: buildZatcaUblInvoice(invoice("standard")), credentials: { certificateBase64, privateKeyPem: kp.privateKeyPem }, signingTime: "2026-10-18T09:31:00" })
+    const signatureValue = Buffer.alloc(64).toString("base64")
+    expect(() => assertZatcaSignedInvoice({
+      ...signed, signatureValue,
+      signedXml: signed.signedXml.replace(signed.signatureValue, signatureValue),
+    }, certificateBase64)).toThrow("XML")
+    for (const value of [certificateBase64, signed.qrBase64]) {
+      expect(() => assertZatcaSignedInvoice({
+        ...signed, signedXml: signed.signedXml.replace(value, "QUJD"),
+      }, certificateBase64)).toThrow("XML")
+    }
+  })
+
   it("stamps a simplified invoice without changing its hash and binds the QR", () => {
     const { kp, certificateBase64 } = syntheticCredential()
     const unsigned = buildZatcaUblInvoice(invoice("simplified"))

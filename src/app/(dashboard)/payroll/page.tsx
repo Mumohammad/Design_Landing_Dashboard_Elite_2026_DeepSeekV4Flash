@@ -1,5 +1,7 @@
 "use client"
 
+import { FinanceWorkspace } from "@/components/dashboard/finance-workspace"
+
 import Link from "next/link"
 import { LocalizedText, useUiText } from "@/components/localized-text"
 import { integrationAvailable } from "@/lib/release/integrations"
@@ -13,6 +15,7 @@ import {
   calculatePayrollForPeriod,
   generateWpsFile,
 } from "@/lib/payroll/actions"
+import { payrollPeriodSchema } from "@/lib/payroll/preparation-schema"
 import { transitionPayrollStatus } from "@/lib/payroll/status-actions"
 import {
   ALLOWED_PAYROLL_TRANSITIONS,
@@ -67,6 +70,8 @@ export default function PayrollPage() {
   const [codByDriver, setCodByDriver] = useState<Map<string, { sessions: number; variance: number; pending: number }>>(new Map())
   const [request, setRequest] = useState({ year: new Date().getFullYear(), page: 1, search: "" })
   const { year: selectedYear, page, search } = request
+  const [yearInput, setYearInput] = useState(() => String(selectedYear))
+  const invalidYear = !payrollPeriodSchema.shape.year.safeParse(Number(yearInput)).success
   const [totalRecords, setTotalRecords] = useState(0)
   const [yearStats, setYearStats] = useState({net:0,approved:0,delivered:0})
   const [loadError, setLoadError] = useState("")
@@ -228,21 +233,24 @@ export default function PayrollPage() {
   }
 
   // Cancel now routes through the guarded transition action (handleTransition
-  // with to=cancelled) — cancelPayrollPeriodAction (M4 rollback chain) remains
-  // available for the disbursement-execution backlog.
-
   const filtered = data
 
   const totalNet = yearStats.net
   const approvedCount = yearStats.approved
   // Live orders/COD KPI (Prompt F): aggregated across the loaded rows' drivers.
   const totalDelivered = yearStats.delivered
+  const summaryAvailable = !isLoading && !loadError
+  const resultNumber = new Intl.NumberFormat(ar ? "ar-SA" : "en", { maximumFractionDigits: 0 })
+  const resultMoney = new Intl.NumberFormat(ar ? "ar-SA" : "en", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })
 
   const kpiCards: KpiCardData[] = [
-    { label: t.nav.payroll, value: totalRecords, icon: CreditCard, color: "#1E5A99" },
-    { label: t.common.approved, value: approvedCount, icon: FileCheck, color: "#10B981" },
-    { label: ar ? "طلبات مسلّمة (محتسبة، السنة المصفاة)" : "Delivered orders (calculated, filtered year)", value: totalDelivered.toLocaleString("en-US"), icon: PackageCheck, color: "#F59E0B" },
-    { label: ar ? "صافي الإجمالي (ر.س)" : "Net Total (SAR)", value: totalNet.toFixed(0), icon: DollarSign, color: "#0F766E" },
+    { label: ar ? "سجلات الرواتب" : "Payroll records", value: summaryAvailable ? resultNumber.format(totalRecords) : "—", icon: CreditCard, color: "#1E5A99" },
+    { label: t.common.approved, value: summaryAvailable ? resultNumber.format(approvedCount) : "—", icon: FileCheck, color: "#10B981" },
+    { label: ar ? "طلبات مسلّمة (محتسبة، السنة المصفاة)" : "Delivered orders (calculated, filtered year)", value: summaryAvailable ? resultNumber.format(totalDelivered) : "—", icon: PackageCheck, color: "#F59E0B" },
+    { label: ar ? "صافي الإجمالي (ر.س)" : "Net Total (SAR)", value: summaryAvailable ? resultMoney.format(totalNet) : "—", icon: DollarSign, color: "#0F766E" },
   ]
 
   const columns: TableColumn<PayrollRow>[] = [
@@ -303,14 +311,14 @@ export default function PayrollPage() {
         <div className="flex items-center gap-2">
           <span dir="ltr" className="tabular-nums font-bold">{fmtMoney(r.net_payroll)}</span>
           {r.below_minimum_wage && (
-            <span className="inline-flex items-center rounded-full bg-red-500/15 text-red-600 border border-red-500/20 px-1.5 py-0.5 text-[11px] font-medium" title={ar ? "أقل من الحد المرجعي المضبوط للرواتب" : "Below configured payroll advisory"}>
+            <span className="inline-flex items-center rounded-full bg-red-500/15 text-red-600 border border-red-500/20 px-1.5 py-0.5 text-xs font-medium" title={ar ? "أقل من الحد المرجعي المضبوط للرواتب" : "Below configured payroll advisory"}>
               <AlertTriangle className="h-3 w-3 ml-0.5" /><LocalizedText text="MW" /></span>
           )}
           {r.minimum_floor_applied && (
-            <span className="inline-flex items-center rounded-full bg-amber-500/15 text-amber-600 border border-amber-500/20 px-1.5 py-0.5 text-[11px] font-medium" title={ui("Minimum floor applied")}><LocalizedText text="Floor" /></span>
+            <span className="inline-flex items-center rounded-full bg-amber-500/15 text-amber-600 border border-amber-500/20 px-1.5 py-0.5 text-xs font-medium" title={ui("Minimum floor applied")}><LocalizedText text="Floor" /></span>
           )}
           {r.manual_override && (
-            <span className="inline-flex items-center rounded-full bg-teal-500/15 text-teal-600 border border-teal-500/20 px-1.5 py-0.5 text-[11px] font-medium" title={ui("Manual override applied")}><LocalizedText text="Override" /></span>
+            <span className="inline-flex items-center rounded-full bg-purple-500/15 text-purple-600 border border-purple-500/20 px-1.5 py-0.5 text-xs font-medium" title={ui("Manual override applied")}><LocalizedText text="Override" /></span>
           )}
         </div>
       ),
@@ -359,7 +367,7 @@ export default function PayrollPage() {
   ]
 
   return (
-    <div className="px-4 lg:px-6 py-4">
+    <FinanceWorkspace active="payroll">
       <EnterpriseModulePage
         title={t.nav.payroll}
         subtitle={ar ? "إدارة فترات الرواتب والمدفوعات" : "Manage payroll periods and payments"}
@@ -368,7 +376,7 @@ export default function PayrollPage() {
         searchValue={search}
         onSearchChange={search => setRequest(current => ({ ...current, search, page: 1 }))}
         toolbarActions={
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Link href="/payroll/preparation" className="inline-flex h-9 items-center rounded-xl border border-border px-3.5 text-sm font-medium hover:bg-muted">{ar ? "تحضير البيانات والسلف" : "Prepare inputs and advances"}</Link>
             <Link href="/payroll/platform" className="inline-flex h-9 items-center rounded-xl border border-border px-3.5 text-sm font-medium hover:bg-muted">{ar ? "رواتب المنصات (استيراد Excel)" : "Platform payroll (Excel import)"}</Link>
             <select
@@ -383,21 +391,28 @@ export default function PayrollPage() {
             </select>
             <input
               type="number" min="2000" max="2100" aria-label={ar ? "سنة الراتب" : "Payroll year"}
-              value={selectedYear}
-              onChange={event => { const year = Number(event.target.value); setRequest(current => ({ ...current, year, page: 1 })) }}
+              aria-invalid={invalidYear}
+              aria-describedby={invalidYear ? "payroll-year-error" : undefined}
+              value={yearInput}
+              onChange={event => {
+                const value = event.target.value
+                setYearInput(value)
+                const year = payrollPeriodSchema.shape.year.safeParse(Number(value))
+                if (year.success) setRequest(current => current.year === year.data ? current : { ...current, year: year.data, page: 1 })
+              }}
               className="h-9 w-28 rounded-xl border border-border/50 bg-muted/30 px-3 text-sm"
             />
             <button
               onClick={handleCalculate}
-              disabled={isCalculating}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-elite-blue-600 px-3.5 text-sm font-medium text-white shadow-sm transition-all hover:bg-elite-blue-700 disabled:opacity-50"
+              disabled={isCalculating || invalidYear}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium bg-foreground text-background transition-colors hover:bg-foreground/85 disabled:opacity-50"
             >
               {isCalculating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Calculator className="h-4 w-4" />}
               {ar ? "احتساب الفترة" : "Calculate period"}
             </button>
             <button
               onClick={exportCsv}
-              disabled={isLoading || filtered.length === 0}
+              disabled={invalidYear || isLoading || filtered.length === 0}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border/50 bg-muted/30 px-3.5 text-sm font-medium text-foreground transition-colors hover:bg-muted/50 disabled:opacity-50"
             >
               <Download className="h-4 w-4" />
@@ -405,14 +420,19 @@ export default function PayrollPage() {
             </button>
             <button
               onClick={handleDownloadWps}
-              disabled={isDownloading || !integrationAvailable("wps")}
+              disabled={invalidYear || isDownloading || !integrationAvailable("wps")}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 text-sm font-medium text-emerald-600 transition-colors hover:bg-emerald-500/20 disabled:opacity-50"
             >
               {isDownloading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
               {ar ? "WPS — بانتظار اعتماد البنك" : "WPS — awaiting bank validation"}
             </button>
+            {invalidYear && (
+              <p id="payroll-year-error" className="basis-full text-xs text-destructive">
+                {ar ? "أدخل سنة من 2000 إلى 2100." : "Enter a year from 2000 to 2100."}
+              </p>
+            )}
             {feedback && (
-              <span className={`text-xs font-medium ${feedback.type === "ok" ? "text-emerald-600" : "text-red-500"}`}>
+              <span role={feedback.type === "ok" ? "status" : "alert"} className={`text-xs font-medium ${feedback.type === "ok" ? "text-emerald-600" : "text-red-500"}`}>
                 {feedback.text}
               </span>
             )}
@@ -426,6 +446,6 @@ export default function PayrollPage() {
         isLoading={isLoading}
         emptyStateMessage={t.common.noData}
       />
-    </div>
+    </FinanceWorkspace>
   )
 }

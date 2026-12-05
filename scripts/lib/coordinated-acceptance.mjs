@@ -3,8 +3,10 @@ import path from 'node:path'
 import {spawn,spawnSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {StringDecoder} from 'node:string_decoder'
+import {setTimeout as delay} from 'node:timers/promises'
 import {createClient} from '@supabase/supabase-js'
 import {writeReleaseEvidence} from './write-release-evidence.mjs'
+import {verificationFetch,redactVerificationText} from './verification-access.mjs'
 import {readAcceptanceFixturePlans,assertAcceptanceFixturePlans,retireAcceptanceFixturePlans,mayRetireAcceptanceFixtureMember} from './acceptance-fixture-ledgers.mjs'
 
 export const MODULE_GROUPS = {
@@ -29,7 +31,7 @@ export function validateDeploymentEvidence(status,body,policy,sha) {
  const allowed=new Set(["'self'",'https://'+staging+'.supabase.co','wss://'+staging+'.supabase.co','https://api.resend.com','https://api.emailjs.com','https://zatca.gov.sa','https://*.ingest.sentry.io','https://*.ingest.de.sentry.io'])
  if(status!==200||body?.status!=='healthy'||body.version!==sha||!sources.includes('https://'+staging+'.supabase.co')||policy.includes(production)||sources.some(source=>!allowed.has(source)))throw Error('Healthy exact commit and exclusive staging CSP required')
 }
-export async function preflightAcceptanceTarget({backendUrl,appUrl,expectedCommit,fetchImpl=fetch}) {
+export async function preflightAcceptanceTarget({backendUrl,appUrl,expectedCommit,fetchImpl=(url,options)=>verificationFetch(url,options,appUrl)}) {
  const target=assertAcceptanceTarget(backendUrl,appUrl,expectedCommit)
  const [health,landing]=await Promise.all([
   fetchImpl(target.app+'/api/health',{redirect:'manual',signal:AbortSignal.timeout(30000)}),
@@ -44,13 +46,28 @@ export function assertAcceptanceRunId(runId) {
  if(!uuid(runId))throw Error('Owned acceptance run UUID required before fixture creation')
  return runId
 }
+export async function provisionAcceptanceCompany(admin, authUserId, fixtureId) {
+ const backend = new URL(admin.supabaseUrl)
+ if (backend.href !== 'https://'+staging+'.supabase.co/' || !uuid(authUserId) || !uuid(fixtureId)) throw Error('Isolated synthetic company fixture required')
+ const input = {p_auth_user_id:authUserId,p_company:{name:'Disposable browser verification',domain:fixtureId+'.test',slug:fixtureId}}
+ const provision = () => admin.rpc('provision_company_atomic',input)
+ let result = await provision()
+ // PostgreSQL explicitly cancelled this atomic statement. An uncertain HTTP
+ // outcome goes to the owned recovery path because it may already have committed.
+ if (result.error?.code === '57014') {
+  await delay(500)
+  result = await provision()
+ }
+ if (result.error || !uuid(result.data?.id)) throw Error('Company fixture failed')
+ return result.data.id
+}
 export function validateGroupProof(proof,{group,runId,sha,target}) {
  const wanted=MODULE_GROUPS[group]
  if(!wanted||proof?.group!==group||proof.project!==staging||proof.target!==target||proof.runId!==runId||proof.commit!==sha||proof.result!=='PASS'||JSON.stringify(proof.results)!==JSON.stringify(wanted)||!uuid(proof.authUserId)||!uuid(proof.tenantId)||proof.appAccessRetired!==true||proof.authAccessRetired!==true||(group==='audit_admin'&&proof.returningAuthVerified!==true))throw Error('Complete current group acceptance and retirement proof required')
 }
 export function redactAcceptanceOutput(text,secrets=[]) {
  for(const secret of secrets.filter(x=>typeof x==='string'&&x.length>=8))text=text.replaceAll(secret,'[REDACTED]')
- return text.replace(/Bearer\s+[^\s"']+/gi,'Bearer [REDACTED]').replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,'[REDACTED_JWT]')
+ return redactVerificationText(text).replace(/Bearer\s+[^\s"']+/gi,'Bearer [REDACTED]')
 }
 export function createAcceptanceLogScrubber(secrets,onLine,{maxLineBytes=131072}={}) {
  const decoder=new StringDecoder('utf8');let pending='',ended=false
@@ -163,6 +180,8 @@ export async function runCoordinatedAcceptance({appUrl,expectedCommit,backendUrl
  const code=await new Promise(resolve=>{const child=spawn(process.execPath,['scripts/verify-production-modules.mjs'],{env:{...env,VERIFY_APP_URL:target.app,VERIFY_COMMIT_SHA:expectedCommit,NEXT_PUBLIC_SUPABASE_URL:target.backend,VERIFY_MODULE_GROUP:group,VERIFY_RELEASE_RUN_ID:runId,VERIFY_EVIDENCE_DIR:folder},windowsHide:true,stdio:['ignore','pipe','pipe']});const timer=setTimeout(()=>{timedOut=true;child.kill()},40*60_000);timer.unref();for(const stream of [child.stdout,child.stderr]){const scrubber=createAcceptanceLogScrubber([env.SUPABASE_SERVICE_ROLE_KEY,env.NEXT_PUBLIC_SUPABASE_ANON_KEY],line=>fs.appendFileSync(log,line));stream.on('data',bytes=>{try{scrubber.write(bytes)}catch{logSafe=false;child.kill()}});stream.on('end',()=>{try{scrubber.end()}catch{logSafe=false;child.kill()}})};child.once('error',()=>{clearTimeout(timer);resolve(-1)});child.once('close',value=>{clearTimeout(timer);resolve(value??-1)})})
  let proof;try{proof=JSON.parse(fs.readFileSync(path.join(folder,'fixture-proof.json'),'utf8'));out.cleanup=await retireAcceptanceFixtures(admin,proof);fs.writeFileSync(path.join(folder,'cleanup-verified.json'),JSON.stringify(out.cleanup,null,2));validateGroupProof(proof,{group,runId,sha:expectedCommit,target:target.app});if(code!==0||timedOut||!logSafe||out.cleanup.result!=='PASS')throw Error('Child acceptance unsuccessful');out.result='PASS'}catch(error){out.result='FAIL';out.cleanup??=error.cleanupEvidence??{result:'UNVERIFIED'};fs.writeFileSync(path.join(folder,'cleanup-unverified.json'),JSON.stringify(out.cleanup,null,2))}out.exitCode=code;out.timedOut=timedOut;out.logSafe=logSafe;out.finishedAt=new Date().toISOString();save();console.log(JSON.stringify({check:'coordinated acceptance',group,result:out.result,cleanup:out.cleanup.result}))}}
  const heartbeat=setInterval(()=>console.log(JSON.stringify({check:'coordinated acceptance progress',passed:results.filter(x=>x.result==='PASS').length,running:results.filter(x=>x.result==='RUNNING').map(x=>x.group),total:groups.length})),45000);heartbeat.unref()
- try{await Promise.all([worker(),worker()])}finally{clearInterval(heartbeat)}
+ // Run one browser group at a time to limit concurrent reads and writes
+ // against the shared staging database.
+ try{await worker()}finally{clearInterval(heartbeat)}
  summary.sourceStillClean=cleanHead(expectedCommit);summary.finishedAt=new Date().toISOString();summary.result=results.length===groups.length&&results.every(x=>x.result==='PASS')&&summary.sourceStillClean?'PASS':'FAIL';save();console.log(JSON.stringify({check:'complete coordinated release acceptance',result:summary.result,groups:results.length,passed:results.filter(x=>x.result==='PASS').length,evidence:root}));return summary.result==='PASS'?0:1
 }

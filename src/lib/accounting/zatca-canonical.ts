@@ -18,7 +18,7 @@ const namespaces: Record<string, string> = {
   xades: "http://uri.etsi.org/01903/v1.3.2#",
 }
 const XMLNS = "http://www.w3.org/2000/xmlns/"
-const MAX_XML_BYTES = 2 * 1024 * 1024
+export const MAX_ZATCA_XML_BYTES = 2 * 1024 * 1024
 const invalid = () => new Error("Unsupported or malformed ZATCA invoice XML")
 
 function validXmlCharacters(value: string): boolean {
@@ -38,8 +38,8 @@ function validXmlCharacters(value: string): boolean {
  * arbitrary external XML rather than silently hashing it with a different
  * canonicalization algorithm. Parser errors never echo invoice contents.
  */
-export function canonicalizeZatcaInvoice(xml: string): string {
-  if (Buffer.byteLength(xml, "utf8") > MAX_XML_BYTES || !validXmlCharacters(xml)) throw invalid()
+export function canonicalizeZatcaInvoice(xml: string, onQrReference?: (reference: Element) => void): string {
+  if (Buffer.byteLength(xml, "utf8") > MAX_ZATCA_XML_BYTES || !validXmlCharacters(xml)) throw invalid()
   // No DTD, external entities, processing instructions or XML 1.1. The XML
   // declaration, if present, must describe the UTF-8 XML 1.0 string we accept.
   const content = xml.replace(/^\uFEFF/, "").replace(
@@ -85,11 +85,12 @@ export function canonicalizeZatcaInvoice(xml: string): string {
           throw invalid()
         }
       }
+      const qrReference = element.namespaceURI === namespaces.cac && element.localName === "AdditionalDocumentReference" &&
+        Array.from(element.childNodes).some((child) => child.nodeType === 1 &&
+          (child as Element).namespaceURI === namespaces.cbc && (child as Element).localName === "ID" && child.textContent === "QR")
+      if (qrReference && element.parentNode === root) onQrReference?.(element)
       if ((element.namespaceURI === namespaces.ext && element.localName === "UBLExtensions") ||
-          (element.namespaceURI === namespaces.cac && element.localName === "Signature") ||
-          (element.namespaceURI === namespaces.cac && element.localName === "AdditionalDocumentReference" &&
-            Array.from(element.childNodes).some((child) => child.nodeType === 1 &&
-              (child as Element).namespaceURI === namespaces.cbc && (child as Element).localName === "ID" && child.textContent === "QR"))) {
+          (element.namespaceURI === namespaces.cac && element.localName === "Signature") || qrReference) {
         excluded.push(element)
       }
     } else if (![3, 4, 8].includes(node.nodeType)) throw invalid()

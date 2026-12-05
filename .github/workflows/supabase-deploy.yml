@@ -55,7 +55,9 @@ jobs:
       - name: Link project
         run: supabase link --project-ref "$SUPABASE_PROJECT_ID" --password "$SUPABASE_DB_PASSWORD"
       - name: Plan (dry run)
-        run: supabase db push --dry-run --password "$SUPABASE_DB_PASSWORD" | tee /tmp/plan.txt
+        run: |
+          set -o pipefail
+          supabase db push --dry-run --password "$SUPABASE_DB_PASSWORD" 2>&1 | tee /tmp/plan.txt
       - name: Apply pending migrations
         if: inputs.mode == 'apply'
         env:
@@ -66,6 +68,7 @@ jobs:
       - name: Verify history matches the repository
         if: inputs.mode == 'apply'
         run: |
-          supabase migration list --password "$SUPABASE_DB_PASSWORD" | tee /tmp/list.txt
-          supabase db push --dry-run --password "$SUPABASE_DB_PASSWORD" | tee /tmp/after.txt
+          set -o pipefail
+          supabase migration list --password "$SUPABASE_DB_PASSWORD" 2>&1 | tee /tmp/list.txt
+          supabase db push --dry-run --password "$SUPABASE_DB_PASSWORD" 2>&1 | tee /tmp/after.txt
           grep -qi "up to date" /tmp/after.txt || { echo "Pending migrations remain after apply"; exit 1; }

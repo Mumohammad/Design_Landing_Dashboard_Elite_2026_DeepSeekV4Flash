@@ -1,3 +1,5 @@
+import {verificationRequest} from './lib/verification-access.mjs'
+import {continueVerificationRoute} from './lib/verification-access.mjs'
 import { randomBytes, randomUUID } from "node:crypto"
 import { expect as baseExpect } from "@playwright/test"
 import { assertModuleTestTarget } from "./assert-module-test-target.mjs"
@@ -84,7 +86,7 @@ export function createOwnedPlatformIntentRecorder({ record, bind }) {
  */
 export async function verifyPlatformAdminUsers(page, admin, tenantId, appUrl, actorId, options = {}) {
   // This must precede every fixture read, Auth lookup, and mutation.
-  await assertModuleTestTarget(page, admin.supabaseUrl, appUrl)
+  await assertModuleTestTarget(page, admin.supabaseUrl, appUrl, options.targetRequest)
   requireProof(uuid(tenantId) && uuid(actorId), "Synthetic release owner and tenant IDs required")
   const actorResult = await admin.from("users").select(userFields).eq("tenant_id", tenantId).eq("auth_user_id", actorId).is("deleted_at", null).single()
   const actor = actorResult.data
@@ -129,7 +131,7 @@ export async function verifyPlatformAdminUsers(page, admin, tenantId, appUrl, ac
     reservationInput = { p_request_id: requestId, p_tenant_id: targetTenantId, p_email: memberEmail, p_role: payload.role, p_full_name: payload.full_name }
   }
   const api = (method, data, authenticated = true) => {
-    const forward = payload => page.request.fetch(endpoint, { method, headers: authenticated ? { Authorization: authorization } : {}, ...(payload ? { data: payload } : {}) })
+    const forward = payload => verificationRequest(page.request, endpoint, { method, headers: authenticated ? { Authorization: authorization } : {}, ...(payload ? { data: payload } : {}) }, appUrl)
     if (method === "GET") return forward(data)
     // APIRequestContext traffic bypasses page.route, so it has its own preflight.
     const intent = method === "POST" ? { method } : apiOperations.find(operation => operation.method === method && samePayload(data, operation.payload))
@@ -138,7 +140,7 @@ export async function verifyPlatformAdminUsers(page, admin, tenantId, appUrl, ac
   const platformRoute = url => url.origin === app.origin && url.pathname === "/api/platform/admin/users"
   const routeHandler = async route => {
     const request = route.request()
-    if (["GET", "HEAD", "OPTIONS"].includes(request.method())) return route.continue()
+    if (["GET", "HEAD", "OPTIONS"].includes(request.method())) return continueVerificationRoute(route)
     try {
       const url = new URL(request.url())
       requireProof(!url.search && !url.hash, "Exact platform mutation endpoint required")
@@ -147,7 +149,7 @@ export async function verifyPlatformAdminUsers(page, admin, tenantId, appUrl, ac
         recordIntent: persistIntent,
         forward: async validated => {
           if (request.method() === "POST") rememberCreation(validated)
-          await route.continue()
+          await continueVerificationRoute(route)
         },
       })
     } catch {
@@ -337,8 +339,11 @@ export async function verifyPlatformAdminUsers(page, admin, tenantId, appUrl, ac
     const history = await synchronized(memberId, "supervisor")
     requireProof(history.length === 2 && history.filter(row => row.revoked_at).length === 1, "Global role reassignment history missing")
     const auditCount = (await audits(memberId)).length
+    stage = "confirmed stale-version denial"
     const stale = await api("PATCH", { user_id: memberId, expected_version: String(beforeRole.version), status: "inactive", reason: "Synthetic stale global status attempt" })
-    requireProof(stale.status() === 409 && (await read(memberId)).status === "active" && (await audits(memberId)).length === auditCount, "Stale platform request changed state or audit")
+    requireProof(stale.status() === 409 && (await stale.json()).error === "This record changed. Reload before saving.", "Expected stale-version conflict was not returned")
+    const afterStale = await read(memberId)
+    requireProof(afterStale.status === current.status && afterStale.role === current.role && String(afterStale.version) === String(current.version) && (await audits(memberId)).length === auditCount, "Stale platform request changed state or audit")
     await openUsers()
     await expect(rowFor(memberId).getByRole("combobox")).toHaveValue("supervisor")
 
@@ -369,7 +374,7 @@ export async function verifyPlatformAdminUsers(page, admin, tenantId, appUrl, ac
     if (blockedMutationError) throw blockedMutationError
   } catch (error) {
     failed = true
-    console.error(JSON.stringify({check:"platform user acceptance",stage,errorType:error.name,operation:/expect\(locator\)\.[A-Za-z]+/.exec(error.message)?.[0],callsite:/verify-platform-admin-users\.mjs:(\d+):(\d+)/.exec(error.stack)?.slice(1)}))
+    console.error(JSON.stringify({check:"platform user acceptance",stage,errorType:error.name,transportFailure:error.transportFailure,operation:/expect\(locator\)\.[A-Za-z]+/.exec(error.message)?.[0],callsite:/verify-platform-admin-users\.mjs:(\d+):(\d+)/.exec(error.stack)?.slice(1)}))
     const failure = Error("Platform user acceptance failed: " + stage)
     failure.verificationStage = stage
     throw failure

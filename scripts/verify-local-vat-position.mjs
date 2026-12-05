@@ -1,3 +1,4 @@
+import {verificationFetch} from './lib/verification-access.mjs'
 import { expect as baseExpect } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 const expect = baseExpect.configure({ timeout: 20_000 })
@@ -5,7 +6,7 @@ const expect = baseExpect.configure({ timeout: 20_000 })
 // Only synthetic ledger fixtures in an isolated caller-owned test company.
 export async function verifyVatPosition(page, admin, tenantId, appUrl) {
   const origin = new URL(appUrl).origin
-  const policy = (await fetch(`${origin}/landing`)).headers.get('content-security-policy') ?? ''
+  const policy = (await verificationFetch(`${origin}/landing`,{},origin)).headers.get('content-security-policy') ?? ''
   const local = ['http://localhost:3107', 'http://localhost:3108'].includes(origin) && policy.includes('http://127.0.0.1:58321')
   if ((!local && !policy.includes('https://viowrovartosrkqukjxy.supabase.co')) || policy.includes('https://wwfnsbilmyxeawgzicmv.supabase.co')) throw Error('Isolated VAT test target required')
   const initialViewport = page.viewportSize(), ids = { vat_output_ledger: [], vat_input_ledger: [], vat_adjustments: [] }
@@ -23,9 +24,11 @@ export async function verifyVatPosition(page, admin, tenantId, appUrl) {
     if ((await admin.from('vat_adjustments').insert(adjustments)).error) throw Error('Adjustment fixture failed')
     stage = 'complete VAT browser/API totals'
     await page.goto(`${origin}/accounting?lang=en`)
-    const response = page.waitForResponse(r => new URL(r.url()).pathname === '/rest/v1/rpc/read_my_vat_position')
-    await page.getByRole('tab', { name: 'VAT', exact: true }).click()
-    const result = await (await response).json()
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/rest/v1/rpc/read_my_vat_position'),
+      page.getByRole('tab', { name: 'VAT', exact: true }).click(),
+    ])
+    const result = await response.json()
     expect(Number(result.output_vat)).toBe(61.50)
     expect(Number(result.recoverable_input_vat)).toBe(20.50)
     expect(Number(result.adjustments_output)).toBe(10.50)
@@ -43,7 +46,7 @@ export async function verifyVatPosition(page, admin, tenantId, appUrl) {
       stage = `${name} VAT summary read/retry`
       const fail = route => route.fulfill({ status, contentType: 'application/json', body })
       await page.route(pattern, fail)
-      await page.reload()
+      await page.reload({ waitUntil: 'domcontentloaded' })
       await page.getByRole('tab', { name: 'VAT', exact: true }).click()
       await expect(page.getByTestId('accounting-load-error')).toBeVisible()
       await expect(summary).toHaveCount(0)

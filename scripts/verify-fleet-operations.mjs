@@ -9,6 +9,7 @@ export async function verifyFleetOperations(page, admin, tenantId, appUrl) {
   const staging = app.protocol === "https:" && app.hostname.endsWith(".vercel.app") && app.hostname !== "elite-dashboard-blush.vercel.app" && backend.hostname === "viowrovartosrkqukjxy.supabase.co"
   if (!local && !staging) throw new Error("Fleet verification requires loopback or the approved isolated staging project")
   let step = "synthetic fixture"
+  let startRow
   try {
     const plate = String(Date.now()).slice(-7), suffix = crypto.randomUUID().slice(0, 8)
     const fixture = await admin.from("drivers").insert({ tenant_id: tenantId, full_name_ar: "سائق اختبار الأسطول " + suffix, full_name_en: "Fleet browser " + suffix, primary_mobile: "0501330001", category: "freelancer", status: "active" }).select("id").single()
@@ -131,7 +132,7 @@ export async function verifyFleetOperations(page, admin, tenantId, appUrl) {
     expect(forms.data[0].finalized_at).toBeTruthy()
     expect(forms.data[0].driver_acknowledged_at).toBeNull()
 
-    step = "maintenance create, edit, start and guarded vehicle release"
+    step = "open maintenance workspace"
     await page.goto(appUrl + "/maintenance?lang=en")
     const createEvent = async (fault) => {
       await page.getByRole("button", { name: "Add maintenance event", exact: true }).click()
@@ -144,24 +145,52 @@ export async function verifyFleetOperations(page, admin, tenantId, appUrl) {
       return row
     }
     const faultOne = "Fleet service one " + suffix, faultTwo = "Fleet service two " + suffix
+    step = "create and edit first maintenance event"
     let first = await createEvent(faultOne)
     await first.getByTitle("Edit", { exact: true }).click()
     await dialog.getByLabel("Provider", { exact: true }).fill("Browser garage")
     await dialog.getByRole("button", { name: "Save", exact: true }).click()
     await expect(dialog).toBeHidden()
+    step = "create second maintenance event"
     await createEvent(faultTwo)
     first = page.getByRole("row").filter({ hasText: faultOne })
-    await first.getByTitle("Start work", { exact: true }).click()
-    await expect.poll(async () => (await vehicleRead()).status).toBe("in_maintenance")
+    step = "start first maintenance event"
+    startRow = first
+    const maintenanceReads = "**/rest/v1/vehicle_maintenance_events?**"
+    let intercepted = 0
+    let releaseRead
+    const stalledRead = new Promise(resolve => { releaseRead = resolve })
+    const holdRead = async route => {
+      intercepted++
+      await stalledRead
+      await route.abort().catch(() => {})
+    }
+    await page.route(maintenanceReads, holdRead)
+    try {
+      await first.getByTitle("Start work", { exact: true }).click()
+      step = "confirm first maintenance event holds the vehicle"
+      await expect.poll(async () => (await vehicleRead()).status).toBe("in_maintenance")
+      step = "stalled maintenance refresh reaches retry state"
+      await expect(page.getByText("Could not load maintenance. Try again.", { exact: true })).toBeVisible({ timeout: 35_000 })
+      expect(intercepted).toBeGreaterThan(0)
+    } finally {
+      releaseRead()
+      await page.unroute(maintenanceReads, holdRead)
+    }
+    step = "retry stalled maintenance refresh"
+    await page.getByRole("button", { name: "Retry", exact: true }).click()
+    step = "complete first maintenance event and retain vehicle hold"
     await first.getByTitle("Complete event", { exact: true }).click()
     await dialog.getByLabel("Cost (SAR)", { exact: true }).fill("123.45")
     await dialog.getByRole("button", { name: "Save", exact: true }).click()
     await expect(dialog).toBeHidden()
     expect((await vehicleRead()).status).toBe("in_maintenance")
+    step = "unassign driver while maintenance holds the vehicle"
     await page.goto(appUrl + "/vehicles/" + vehicleId + "?lang=en")
     await page.getByRole("button", { name: "Unassign", exact: true }).click()
     await expect.poll(async () => (await read("drivers", driverId)).current_vehicle_id).toBeNull()
     expect((await vehicleRead()).status).toBe("in_maintenance")
+    step = "cancel second maintenance event and release the vehicle"
     await page.goto(appUrl + "/maintenance?lang=en")
     const second = page.getByRole("row").filter({ hasText: faultTwo })
     await second.getByTitle("Cancel event", { exact: true }).click()
@@ -169,6 +198,7 @@ export async function verifyFleetOperations(page, admin, tenantId, appUrl) {
     await dialog.getByRole("button", { name: "Confirm", exact: true }).click()
     await expect(dialog).toBeHidden()
     await expect.poll(async () => (await vehicleRead()).status).toBe("available")
+    step = "archive cancelled maintenance event"
     await second.getByTitle("Archive", { exact: true }).click()
     await dialog.getByRole("textbox").fill("Archive cancelled synthetic event")
     await dialog.getByRole("button", { name: "Confirm", exact: true }).click()
@@ -183,7 +213,23 @@ export async function verifyFleetOperations(page, admin, tenantId, appUrl) {
     expect(await vehicleRead()).toMatchObject({ status: "retired", deleted_at: expect.any(String) })
     console.log("PASS: fleet vehicle/document/handover CRUD, private upload/view/verify, assignment pointers, maintenance lifecycle, mobile form and cross-module vehicle holds")
   } catch (error) {
-    console.error(JSON.stringify({ check: "fleet-operations", stage: step, errorType: error.name }))
-    throw new Error("Fleet browser verification failed: " + step)
+    const diagnostic = { check: "fleet-operations", stage: step, errorType: error.name, callsite: /verify-fleet-operations\.mjs:(\d+):(\d+)/.exec(error.stack)?.slice(1) }
+    if (step === "start first maintenance event" && startRow) {
+      const message = error.message ?? ""
+      diagnostic.actionability = {
+        rowMatches: await startRow.count().catch(() => null),
+        buttonMatches: await startRow.getByTitle("Start work", { exact: true }).count().catch(() => null),
+        dialogOpen: await page.getByRole("dialog").count().catch(() => null),
+        locale: await page.locator("html").getAttribute("lang", { timeout: 2_000 }).catch(() => null),
+        pointerIntercepted: /intercepts pointer events/i.test(message),
+        unstable: /element is not stable/i.test(message),
+        outsideViewport: /outside of the viewport/i.test(message),
+      }
+    }
+    console.error(JSON.stringify(diagnostic))
+    await page.screenshot({ path: "supabase/.temp/fleet-operations-failure.png", timeout: 5_000 }).catch(() => {})
+    const failure = new Error("Fleet browser verification failed: " + step)
+    failure.verificationStage = step
+    throw failure
   }
 }

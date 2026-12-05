@@ -1,3 +1,4 @@
+import {continueVerificationRoute} from './lib/verification-access.mjs'
 import {expect as baseExpect} from "@playwright/test"
 import {assertModuleTestTarget} from "./assert-module-test-target.mjs"
 const expect=baseExpect.configure({timeout:30_000})
@@ -30,17 +31,35 @@ export async function verifyAccountingPages(page,admin,tenantId,appUrl){
   const csv=Buffer.concat(chunks).toString("utf8")
   expect(csv.match(new RegExp(prefix+"-","g"))).toHaveLength(1005)
   expect(csv).toContain(prefix+"-0000");expect(csv).toContain(prefix+"-1004")
-  phase="truthful read failure and recovery"
-  let fail=true
-  const unavailable=async route=>{if(fail&&route.request().method()==="POST"){fail=false;await route.fulfill({status:503,contentType:"application/json",body:'{"message":"Synthetic unavailable"}'})}else await route.continue()}
-  await page.route("**/rest/v1/rpc/read_my_accounting_page",unavailable)
-  await page.reload()
+  phase="inject payment search failure"
+  const paymentRpc="**/rest/v1/rpc/read_my_accounting_page"
+  const retryReference=prefix+"-1004"
+  let injected=0
+  const unavailable=async route=>{
+   const request=route.request()
+   const query=request.method()==="POST"?request.postDataJSON():null
+   if(query?.p_kind!=="payments"||query.p_search!==retryReference){
+    await continueVerificationRoute(route)
+    return
+   }
+   injected++
+   await route.fulfill({status:503,contentType:"application/json",body:'{"message":"Synthetic unavailable"}'})
+  }
   const alert=page.getByRole("alert").filter({hasText:"Could not load payments"})
-  await expect(alert).toBeVisible()
-  await page.unroute("**/rest/v1/rpc/read_my_accounting_page",unavailable)
+  await page.route(paymentRpc,unavailable)
+  try {
+   await page.getByRole("textbox").first().fill(retryReference)
+   await expect.poll(()=>injected).toBeGreaterThan(0)
+   phase="payments read failure is visible"
+   await expect(alert).toBeVisible()
+  } finally {
+   await page.unroute(paymentRpc,unavailable)
+  }
+  phase="payments retry restores rows"
   await alert.getByRole("button",{name:"Retry",exact:true}).click()
   await expect(alert).toBeHidden()
-  await expect(page.getByRole("row")).not.toHaveCount(1)
+  await expect(page.getByRole("textbox").first()).toHaveValue(retryReference)
+  await expect(page.getByRole("row").filter({hasText:retryReference})).toHaveCount(1)
   phase="paged party and allocation selection; real posting"
   await page.goto(appUrl+"/accounting?lang=en")
   await page.getByRole("tab",{name:"Payments",exact:true}).click()

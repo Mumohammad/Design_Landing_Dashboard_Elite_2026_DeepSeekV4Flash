@@ -1,3 +1,4 @@
+import {continueVerificationRoute} from './lib/verification-access.mjs'
 import { expect as baseExpect } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { assertModuleTestTarget } from './assert-module-test-target.mjs'
@@ -23,7 +24,7 @@ export async function verifyApplicationReviews(page,admin,tenantId,appUrl){
   if(document.error)throw Error('Synthetic document metadata fixture failed')
   stage='complete pages and literal search'
   await page.goto(appUrl+'/applications?lang=en')
-  const rows=page.locator('tbody tr'),search=page.getByRole('textbox').first(),metrics=page.locator('main div.text-2xl.font-bold')
+  const rows=page.locator('tbody tr'),search=page.getByRole('textbox').first(),metrics=page.getByTestId('module-kpi-value')
   await expect(rows).toHaveCount(25);await expect(page.getByText('208 records · Page 1 of 9',{exact:true})).toBeVisible()
   await expect(metrics.nth(0)).toHaveText('208');await expect(metrics.nth(1)).toHaveText('208')
   await page.getByRole('button',{name:'Next page',exact:true}).click();await expect(page.getByText('208 records · Page 2 of 9',{exact:true})).toBeVisible()
@@ -32,7 +33,7 @@ export async function verifyApplicationReviews(page,admin,tenantId,appUrl){
   stage='list failure and retry'
   const pattern='**/applications*'
   const failList=route=>route.request().method()==='POST'&&route.request().headers()['next-action']&&new URL(route.request().url()).pathname==='/applications'
-   ?route.fulfill({status:503,contentType:'text/plain',body:'Synthetic application page unavailable'}):route.continue()
+   ?route.fulfill({status:503,contentType:'text/plain',body:'Synthetic application page unavailable'}):continueVerificationRoute(route)
   await page.route(pattern,failList);await search.fill('Read fault '+tag)
   await expect(page.getByText('Could not load applications and their totals. Try again.',{exact:true})).toBeVisible()
   await expect(page.getByTestId('module-empty-state')).toHaveCount(0);await expect(metrics.nth(0)).toHaveText('—')
@@ -59,7 +60,9 @@ export async function verifyApplicationReviews(page,admin,tenantId,appUrl){
   await reason.fill('Approved current synthetic identity evidence');await write(page.getByRole('button',{name:'Approve',exact:true}))
   await expect(page.getByRole('button',{name:'Archive application',exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Reject',exact:true})).toHaveCount(0)
   const approvalToast=page.locator('[data-sonner-toast]').filter({hasText:'Application approved'})
-  await expect(approvalToast).toBeVisible();await approvalToast.hover()
+  await expect(approvalToast).toBeVisible()
+  await expect(approvalToast).toHaveAttribute('data-y-position','top')
+  await approvalToast.hover()
   const approved=await current(ids[0]);if(approved.status!=='approved'||approved.workflow_version!==5||approved.review_note!=='Approved current synthetic identity evidence')throw Error('Final approval evidence differs')
   stage='archive visibility and preserved final evidence'
   await reason.fill('Archive completed synthetic review')
@@ -67,7 +70,13 @@ export async function verifyApplicationReviews(page,admin,tenantId,appUrl){
   await archiveButton.scrollIntoViewIfNeeded()
   await expect(approvalToast).toBeVisible()
   await expect.poll(()=>archiveButton.evaluate(button=>{const r=button.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return !!hit&&button.contains(hit)})).toBe(true)
+  stage='archive mutation persistence'
   await write(archiveButton)
+  await expect.poll(async()=>{
+   const archived=await current(ids[0])
+   return archived.status==='approved'&&archived.workflow_version===6&&!!archived.archived_at&&archived.review_note===approved.review_note&&archived.reviewed_by===approved.reviewed_by
+  }).toBe(true)
+  stage='archive control refresh'
   await expect(page.getByRole('button',{name:'Restore to list',exact:true})).toBeVisible()
   await page.setViewportSize({width:1440,height:1000})
   await page.goto(appUrl+'/applications?lang=en');await page.getByRole('checkbox',{name:'Archived history',exact:true}).check()

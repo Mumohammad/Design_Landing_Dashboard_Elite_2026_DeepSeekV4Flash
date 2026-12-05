@@ -51,22 +51,31 @@ export async function verifyDriverProfileCrud(page,admin,tenantId,appUrl){
     ledger.codHold=null;holdVersion=undefined;ledger.cleanup='PASS';save()
   }
   try{
-    await page.goto(appUrl+'/drivers?lang=en')
+    stage='open driver directory'
+    await page.goto(appUrl+'/drivers?lang=en',{waitUntil:'domcontentloaded'})
+    stage='open driver creation dialog'
     await page.getByRole('button',{name:'Add New',exact:true}).first().click()
     const create=page.getByRole('dialog',{name:'Create New Driver',exact:true})
+    await expect(create).toBeVisible()
+    stage='fill driver identity and contact fields'
     await create.getByLabel('Full name (Arabic)',{exact:false}).fill(arabicName)
     await create.getByLabel('Full name (English)',{exact:true}).fill(name)
     await create.getByLabel('Primary mobile',{exact:false}).fill('0501490001')
+    stage='submit driver creation form'
     await write(create.getByRole('button',{name:'Create driver',exact:true}))
+    stage='driver create dialog closes after save'
     await expect(create).toBeHidden()
-    await page.waitForURL(url=>/^\/drivers\/[0-9a-f-]{36}$/.test(url.pathname))
+    stage='created driver profile opens'
+    await page.waitForURL(url=>/^\/drivers\/[0-9a-f-]{36}$/.test(url.pathname),{waitUntil:'commit'})
     ledger.driverId=new URL(page.url()).pathname.split('/').at(-1)
     if(!uuid(ledger.driverId))throw Error('Created driver identity unavailable')
     save()
     const created=await read()
     expect(created).toMatchObject({full_name_en:name,primary_mobile:'0501490001',category:'sponsored_type1',status:'draft',deleted_at:null})
     expect(created.profile_version).toBeGreaterThan(0)
-    await page.reload()
+    await expect(page.getByRole('heading',{name:arabicName,exact:true})).toBeVisible()
+    stage='created driver profile survives reload'
+    await page.reload({waitUntil:'domcontentloaded'})
     await expect(page.getByRole('heading',{name:arabicName,exact:true})).toBeVisible()
     stage='versioned edit and stale second tab'
     stale=await page.context().newPage()
@@ -86,7 +95,7 @@ export async function verifyDriverProfileCrud(page,admin,tenantId,appUrl){
     const beforeStale=await audit()
     await oldEditor.getByLabel('Full name (English)',{exact:true}).fill(name+' stale overwrite')
     await write(oldEditor.getByRole('button',{name:'Save changes',exact:true}))
-    await expect(stale.getByText('DRIVER_STALE_VERSION: reload the driver before saving',{exact:true})).toBeVisible()
+    await expect(stale.getByText('Someone else updated this driver. Reload and try again.',{exact:true})).toBeVisible()
     await expect(oldEditor).toBeVisible()
     expect(await read()).toEqual(edited)
     expect(await audit()).toEqual(beforeStale)
@@ -124,7 +133,7 @@ export async function verifyDriverProfileCrud(page,admin,tenantId,appUrl){
     await archive.locator('#action-reason-'+ledger.driverId).fill('Retire synthetic browser driver '+tag)
     const heldRow=await read(),beforeDenied=await audit()
     await write(archive.getByRole('button',{name:'Confirm',exact:true}))
-    await expect(page.getByText('DRIVER_RESOLVE_OPEN_BALANCES_FIRST',{exact:true})).toBeVisible()
+    await expect(page.getByText("Settle the driver's open advances and balances first.",{exact:true})).toBeVisible()
     await expect(archive).toBeVisible()
     expect(await read()).toEqual(heldRow)
     expect(await audit()).toEqual(beforeDenied)

@@ -50,10 +50,19 @@ jobs:
 
     - name: Preview isolation and historical archive checks
       run: |
-        node --test scripts/preview-safety.test.mjs scripts/verify-staging-history.test.mjs scripts/assert-module-test-target.test.mjs scripts/verify-driver-evidence.test.mjs scripts/verify-driver-leave-lifecycle.test.mjs scripts/verify-platform-admin-users.test.mjs scripts/coordinated-acceptance.test.mjs scripts/verify-accounting-master-crud.test.mjs scripts/verify-invoice-reference-and-pages.test.mjs scripts/retire-release-acceptance.test.mjs scripts/write-release-evidence.test.mjs scripts/acceptance-fixture-ledgers.test.mjs scripts/finance-verification-contracts.test.mjs
+        node --test scripts/preview-safety.test.mjs scripts/staging-preview-manifest.test.mjs scripts/verify-e2e-application-fixture.test.mjs scripts/verification-access.test.mjs scripts/verification-failure.test.mjs scripts/verify-staging-history.test.mjs scripts/assert-module-test-target.test.mjs scripts/verify-driver-evidence.test.mjs scripts/verify-driver-leave-lifecycle.test.mjs scripts/verify-platform-admin-users.test.mjs scripts/coordinated-acceptance.test.mjs scripts/verify-accounting-master-crud.test.mjs scripts/verify-invoice-reference-and-pages.test.mjs scripts/retire-release-acceptance.test.mjs scripts/write-release-evidence.test.mjs scripts/acceptance-fixture-ledgers.test.mjs scripts/finance-verification-contracts.test.mjs scripts/verify-local-expenses.test.mjs scripts/verify-local-receivables.test.mjs scripts/verify-vat-position.test.mjs
         node scripts/verify-staging-history.mjs
+        node --test scripts/verify-migration-versions.test.mjs
+        node scripts/verify-migration-versions.mjs
 
     # ── FX-10: every API route must self-guard or be explicitly allowlisted ──
+
+    - name: Install Chromium for native verification transport tests
+      run: pnpm exec playwright install --with-deps chromium
+
+    - name: Native Preview verification transport
+      timeout-minutes: 3
+      run: node --test scripts/verification-proxy.test.mjs
 
     - name: API route guard check
       run: node scripts/verify-api-guards.mjs
@@ -212,7 +221,8 @@ jobs:
 
     - name: Apply migrations + seed
       run: |
-        supabase db reset 2>&1 | tail -15
+        set -o pipefail
+        supabase db reset --local 2>&1 | tail -15
         echo "✅ All migrations + seed data applied"
 
     - name: Install pgTAP extension
@@ -244,29 +254,32 @@ jobs:
           echo "▶ Running: $filename"
           echo "───────────────────────────────────────────────────────"
 
-          # --single-transaction: SET LOCAL ROLE and request.jwt.claims must
-          # persist across statements (in autocommit each statement is its
-          # own transaction, so role/JWT context would evaporate and every
-          # anon/authenticated assertion would run as superuser).
-          # -tA: emit bare TAP lines — in psql's default table format the
-          # plan/`not ok` lines are wrapped in table borders and unparseable.
-          OUTPUT=$(psql "postgresql://postgres:postgres@127.0.0.1:58322/postgres" -tA --single-transaction -f "$test_file" 2>&1)
-          EXIT_CODE=$?
+          # Keep SET LOCAL ROLE and JWT claims in one transaction, then
+          # roll back fixtures even when the suite has no explicit ROLLBACK.
+          # -tA emits bare TAP lines without psql's table borders.
+          EXIT_CODE=0
+          OUTPUT=$(psql "postgresql://postgres:postgres@127.0.0.1:58322/postgres" -tA -v ON_ERROR_STOP=1 -c BEGIN -f "$test_file" -c ROLLBACK 2>&1) || EXIT_CODE=$?
 
-          # A file only counts as passed when it: exited 0, emitted a TAP plan
-          # (1..N — proves pgTAP is actually installed and the suite started),
-          # printed zero `not ok` lines, and produced no psql ERROR lines.
-          # (Audit 2026-09-23: files that aborted before the plan were counted
-          # as "✅ completed", masking a broken gate for the whole suite.)
-          TESTS_RUN=$(echo "$OUTPUT" | grep -oE '^1\.\.[0-9]+' | head -1 | sed -E 's/^1\.\.([0-9]+)/\1/')
-          FAILURES=$(echo "$OUTPUT" | grep -c '^not ok' || true)
-          PSQL_ERRORS=$(echo "$OUTPUT" | grep -cE '^psql:.*ERROR|^ERROR' || true)
+          # pgTAP may print the plan either before the assertions or at finish().
+          # Require one nonempty plan and a complete, sequential assertion series.
+          TAP_EXIT=0
+          TESTS_RUN=$(printf '%s\n' "$OUTPUT" | awk '
+            /^1\.\.[0-9]+([[:space:]]|$)/ { plans++; planned = substr($1, 4) + 0 }
+            /^(not )?ok [0-9]+([[:space:]]|$)/ {
+              assertions++
+              number = ($1 == "not" ? $3 : $2)
+              if (number != assertions || $1 == "not") invalid = 1
+            }
+            END {
+              if (plans != 1 || planned < 1 || assertions != planned || invalid) exit 1
+              print assertions
+            }
+          ') || TAP_EXIT=$?
 
-          if [ "$EXIT_CODE" -ne 0 ] || [ -z "$TESTS_RUN" ] || [ "$FAILURES" -gt 0 ] || [ "$PSQL_ERRORS" -gt 0 ]; then
-            TOTAL=$((TOTAL + ${TESTS_RUN:-1}))
+          if [ "$EXIT_CODE" -ne 0 ] || [ "$TAP_EXIT" -ne 0 ]; then
             FAILED=$((FAILED + 1))
-            echo " ❌ $filename — exit=$EXIT_CODE plan=${TESTS_RUN:-none} not_ok=$FAILURES psql_errors=$PSQL_ERRORS"
-            echo "$OUTPUT" | grep -E '^not ok|^psql:.*ERROR|^ERROR' | head -8
+            echo " ❌ $filename — psql exit=$EXIT_CODE, TAP validation exit=$TAP_EXIT"
+            printf '%s\n' "$OUTPUT" | awk '/^not ok|^psql:.*ERROR|^ERROR|^#|^1\.\./ { if (++lines <= 8) print }'
           else
             TOTAL=$((TOTAL + TESTS_RUN))
             PASSED=$((PASSED + TESTS_RUN))
@@ -279,8 +292,8 @@ jobs:
         echo " pgTAP Results: $PASSED/$TOTAL passed, $FAILED failed"
         echo "═══════════════════════════════════════════════════════════"
 
-        if [ "$FAILED" -gt 0 ]; then
-          echo "❌ Some pgTAP tests failed"
+        if [ "$FAILED" -gt 0 ] || [ "$TOTAL" -eq 0 ]; then
+          echo "❌ pgTAP failed or ran no assertions"
           exit 1
         else
           echo "✅ All pgTAP tests passed"
@@ -306,6 +319,9 @@ jobs:
 
     - name: Verify expense decision races in disposable database
       run: node scripts/verify-expense-rejection-concurrency.mjs --local-disposable
+
+    - name: Verify Telegram receipt delivery races in disposable database
+      run: node scripts/verify-telegram-receipt-concurrency.mjs --local-disposable
 
     - name: Verify password completion and administrator reset guards
       run: node scripts/verify-password-completion.mjs --local-disposable
@@ -346,7 +362,10 @@ jobs:
           sleep 2
         done
         test "$ready" = "1" || { echo "Local app dependencies are not ready"; exit 1; }
-        VERIFY_PASSWORD_FLOWS=1 VERIFY_APPROVALS=1 VERIFY_EXPENSES=1 VERIFY_RECEIVABLE_CRUD=1 VERIFY_INVOICE_CRUD=1 VERIFY_JOURNAL_CRUD=1 VERIFY_BANK_CRUD=1 VERIFY_OPERATIONS_CRUD=1 VERIFY_DRIVERS_CRUD=1 VERIFY_PLATFORM_PAYROLL=1 VERIFY_VEHICLES_CRUD=1 VERIFY_ORDERS_CRUD=1 VERIFY_USERS_INVITES=1 VERIFY_VIOLATIONS_CRUD=1 VERIFY_APPLICATIONS_REVIEW=1 VERIFY_LEAVE_FLOW=1 VERIFY_REPORTS=1 VERIFY_SETTINGS=1 VERIFY_OVERVIEWS=1 node scripts/verify-local-mfa.mjs
+        # Approval fixtures retain immutable source/audit history. Keep the
+        # pristine expense assertions in a separately provisioned owner/company.
+        VERIFY_PASSWORD_FLOWS=1 VERIFY_APPROVALS=1 VERIFY_EXPENSES=0 VERIFY_RECEIVABLE_CRUD=1 VERIFY_INVOICE_CRUD=1 VERIFY_JOURNAL_CRUD=1 VERIFY_BANK_CRUD=1 VERIFY_OPERATIONS_CRUD=1 VERIFY_DRIVERS_CRUD=1 VERIFY_PLATFORM_PAYROLL=1 VERIFY_VEHICLES_CRUD=1 VERIFY_ORDERS_CRUD=1 VERIFY_USERS_INVITES=1 VERIFY_VIOLATIONS_CRUD=1 VERIFY_APPLICATIONS_REVIEW=1 VERIFY_LEAVE_FLOW=1 VERIFY_REPORTS=1 VERIFY_SETTINGS=1 VERIFY_OVERVIEWS=1 node scripts/verify-local-mfa.mjs
+        VERIFY_EXPENSES=1 node scripts/verify-local-mfa.mjs
         node scripts/verify-invoice-print.mjs
 
     - name: Upload browser verification failure evidence
@@ -366,18 +385,21 @@ jobs:
   # ── E2E tests (independent PR release gate, needs staging env) ────────────
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    # Hosted staging E2E needs a per-commit staging preview (deploy.yml
-    # `preview`, currently on release hold). Until that is switched on, the
-    # same browser flows run against the disposable local stack in the pgtap
-    # job; set repository variable STAGING_E2E_ENABLED=true to re-enable.
-    if: github.event_name == 'pull_request' && vars.STAGING_E2E_ENABLED == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 25
+    # The release branch must run this gate even if optional E2E is disabled
+    # for other PRs. Missing/stale staging or Preview access must fail visibly.
+    # Forks never receive this credential-bearing hosted job.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (vars.STAGING_E2E_ENABLED == 'true' || github.event.pull_request.head.ref == 'codex/production-modules-completion')
     env:
-      BASE_URL: ${{ secrets.STAGING_URL }}
+      BASE_URL: ${{ vars.STAGING_APP_URL || secrets.STAGING_URL }}
       TEST_USER_EMAIL: ${{ secrets.TEST_USER_EMAIL }}
       TEST_USER_PASSWORD: ${{ secrets.TEST_USER_PASSWORD }}
       STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
       STAGING_SUPABASE_ANON_KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
+      E2E_TENANT_SLUG: ${{ vars.E2E_TENANT_SLUG }}
 
     steps:
     - name: Checkout
@@ -400,10 +422,17 @@ jobs:
     - name: Install Playwright browsers
       run: pnpm exec playwright install --with-deps chromium
 
+    - name: Select exact-commit staging Preview
+      if: github.event.pull_request.head.ref == 'codex/production-modules-completion'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        STAGING_MANIFEST_COMMIT: ${{ github.event.pull_request.head.sha }}
+      run: node scripts/resolve-staging-preview.mjs
+
     - name: Verify E2E configuration
       run: |
         missing=0
-        for var in BASE_URL TEST_USER_EMAIL TEST_USER_PASSWORD STAGING_SUPABASE_URL; do
+        for var in BASE_URL TEST_USER_EMAIL TEST_USER_PASSWORD STAGING_SUPABASE_URL E2E_TENANT_SLUG; do
           if [ -z "${!var}" ]; then
             echo "MISSING: $var is required for authenticated staging E2E"
             missing=1
@@ -420,12 +449,15 @@ jobs:
         STAGING_EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha }}
       run: |
         node scripts/wait-for-staging.mjs
-        pnpm exec playwright test e2e/smoke.spec.ts e2e/locale-session.spec.ts e2e/public-surface.spec.ts --reporter=github
+        pnpm exec playwright test e2e/smoke.spec.ts e2e/locale-session.spec.ts e2e/public-surface.spec.ts e2e/driver-document-quick-upload.spec.ts --reporter=github
 
 
   # Full synthetic acceptance is a separate, serialized staging mutation gate.
   staging_acceptance:
     needs: [ci, pgtap]
+    permissions:
+      contents: read
+      id-token: write
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/production-modules-completion'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -433,7 +465,7 @@ jobs:
       group: staging-full-acceptance-production-modules-completion
       cancel-in-progress: false
     env:
-      VERIFY_APP_URL: ${{ secrets.STAGING_URL }}
+      VERIFY_APP_URL: ${{ vars.STAGING_APP_URL || secrets.STAGING_URL }}
       VERIFY_COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
       NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
@@ -460,6 +492,13 @@ jobs:
 
     - name: Install Playwright Chromium
       run: pnpm exec playwright install --with-deps chromium
+
+    - name: Select exact-commit staging Preview
+      if: github.event.pull_request.head.ref == 'codex/production-modules-completion'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        STAGING_MANIFEST_COMMIT: ${{ github.event.pull_request.head.sha }}
+      run: node scripts/resolve-staging-preview.mjs
 
     - name: Validate isolated configuration and allocate owned run
       id: acceptance_config

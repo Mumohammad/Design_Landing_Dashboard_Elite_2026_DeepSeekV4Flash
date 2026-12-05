@@ -32,6 +32,25 @@ Run `scripts/verify-production-modules.mjs` against the approved staging Supabas
 
 Retired template/demo routes are redirect checks; they must not be presented as implemented business CRUD modules. Report any active route outside this map before declaring complete coverage.
 
+## Launch status on 2026-12-04
+
+The hosted candidate for PR #128 is `ff78f80e780ae3cc77477ad7f637bb4c4e98aa5c`. CI, end-to-end tests, and pgTAP passed on that revision. The coordinated staging run passed three of nine groups and its fixture cleanup completed. The local candidate on `codex/release-acceptance-followup` includes the finance workspace updates and the changes below through `99810a7`. Its latest database migrations passed 5,062 assertions across 98 rollback-only SQL suites on a disposable local database. [Hosted staging run and artifacts](https://github.com/Mumohammad/Design_Landing_Dashboard_Elite_2026_DeepSeekV4Flash/actions/runs/46057812020)
+
+| Failed group | Hosted evidence | Follow-up awaiting hosted verification |
+| --- | --- | --- |
+| Drivers | Timeout during driver creation | Navigate directly to the saved profile and check rendering before and after reload. Report the exact creation step on failure. |
+| Access | A mobile overlay intercepted the application Archive control | Keep review notifications at the top on mobile and verify the control receives pointer input, the archive persists, and final review evidence is retained. |
+| Expenses | An uncaught browser error occurred during MFA enrollment before the expense workflow ran | Surface rejected MFA form requests and clear busy states. Verify persisted enrollment and the expense workflow in staging. |
+| Masters | Timeout while opening the accounting workspace during customer or supplier CRUD | Wait for visible controls after navigation and report the exact CRUD step on failure. |
+| Audit administration | The stale-version probe failed at the request transport layer after a successful role change | Require the exact conflict response and re-read the user and audit state. Retry the already-stale request once on connection reset. |
+| Finance | The core invoice browser flow passed, then the payments read-failure exercise timed out | Inject failure for a known payment search and require the exact row to return after Retry. |
+
+The local application at `99810a7` passed all 3,078 unit tests across 208 files. A production-mode build using loopback settings passed TypeScript and generated 96 static pages. Packaged receipt PDF and QR parsing passed with zero network requests, and the invoice PDF bundle trace passed. The invoice trace verifies packaging, while the deployed Linux route and reference comparison remain separate gates.
+
+A PostgreSQL custom archive of the disposable validation database restored into a fresh database in the same isolated cluster. All 166 table fingerprints matched across 885 rows in the public, Auth, Storage metadata, and migration schemas. The export, restore, and comparison took about 10 seconds on this fixture. The drill used the disposable cluster's administrative role to preserve object ownership. The fresh production backup, forward-migration comparison, and Storage object recovery still require their own evidence.
+
+The current repository identity has read access. A maintainer with write access needs to publish the follow-up and attach it to PR #128 or a successor. The staging operator then needs to deploy that exact revision to the isolated Preview, apply its pending migrations to the approved staging database, and run all nine groups. Release engineering must record the group and cleanup results, finish the recovery and PDF gates below, and confirm the merged revision before any production promotion. Provider-backed features require the separate evidence listed below.
+
 ## Release gates, in order
 
 1. Capture the exact source and migration hashes. Run the full unit suite, lint, TypeScript, production build, dependency audit, API/deployment guards, migration archive checks and secret/sensitive-file scan. Licensed fonts, credentials, backups and verification output stay out of Git.
