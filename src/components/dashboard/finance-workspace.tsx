@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { BookOpenText, ReceiptText, Wallet } from "lucide-react"
-import { useEffect, useRef, type ReactNode } from "react"
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react"
 import { TabsList } from "@/components/ui/tabs"
 import { useTranslation } from "@/hooks/use-translation"
 import { cn } from "@/lib/utils"
@@ -14,6 +14,8 @@ const modules = [
 ] as const
 
 type FinanceModule = (typeof modules)[number]["id"]
+
+const subscribeToHydration = () => () => {}
 
 export function FinanceWorkspace({
   active,
@@ -68,6 +70,8 @@ export function FinanceTabsList({
   children: ReactNode
 }) {
   const listRef = useRef<HTMLDivElement>(null)
+  // Radix selects on mousedown, which can arrive before React attaches handlers.
+  const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false)
 
   useEffect(() => {
     const list = listRef.current
@@ -92,6 +96,7 @@ export function FinanceTabsList({
   return (
     <TabsList
       ref={listRef}
+      inert={!hydrated}
       aria-label={label}
       className="h-auto w-full min-w-0 gap-1 rounded-none border-b border-border bg-transparent px-0 pb-2 sm:flex-wrap"
     >
