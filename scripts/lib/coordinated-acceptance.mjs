@@ -3,6 +3,7 @@ import path from 'node:path'
 import {spawn,spawnSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {StringDecoder} from 'node:string_decoder'
+import {setTimeout} from 'node:timers/promises'
 import {createClient} from '@supabase/supabase-js'
 import {writeReleaseEvidence} from './write-release-evidence.mjs'
 import {verificationFetch,redactVerificationText} from './verification-access.mjs'
@@ -44,6 +45,21 @@ export function resolveAcceptanceRunId(env=process.env) { return assertAcceptanc
 export function assertAcceptanceRunId(runId) {
  if(!uuid(runId))throw Error('Owned acceptance run UUID required before fixture creation')
  return runId
+}
+export async function provisionAcceptanceCompany(admin, authUserId, fixtureId) {
+ const backend = new URL(admin.supabaseUrl)
+ if (backend.href !== 'https://'+staging+'.supabase.co/' || !uuid(authUserId) || !uuid(fixtureId)) throw Error('Isolated synthetic company fixture required')
+ const input = {p_auth_user_id:authUserId,p_company:{name:'Disposable browser verification',domain:fixtureId+'.test',slug:fixtureId}}
+ const provision = () => admin.rpc('provision_company_atomic',input)
+ let result = await provision()
+ // PostgreSQL explicitly cancelled this atomic statement. An uncertain HTTP
+ // outcome goes to the owned recovery path because it may already have committed.
+ if (result.error?.code === '57014') {
+  await setTimeout(500)
+  result = await provision()
+ }
+ if (result.error || !uuid(result.data?.id)) throw Error('Company fixture failed')
+ return result.data.id
 }
 export function validateGroupProof(proof,{group,runId,sha,target}) {
  const wanted=MODULE_GROUPS[group]

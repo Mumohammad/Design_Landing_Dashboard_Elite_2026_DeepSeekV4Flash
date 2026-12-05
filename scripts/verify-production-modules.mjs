@@ -9,7 +9,7 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto"
 import { setTimeout } from "node:timers/promises"
 import {readAcceptanceFixturePlans} from "./lib/acceptance-fixture-ledgers.mjs"
 import {createVerificationBrowserProxy,installVerificationAccess} from "./lib/verification-access.mjs"
-import {MODULE_GROUPS,runCoordinatedAcceptance,retireAcceptanceFixtures,preflightAcceptanceTarget,assertAcceptanceRunId} from "./lib/coordinated-acceptance.mjs"
+import {MODULE_GROUPS,runCoordinatedAcceptance,retireAcceptanceFixtures,preflightAcceptanceTarget,assertAcceptanceRunId,provisionAcceptanceCompany} from "./lib/coordinated-acceptance.mjs"
 
 process.loadEnvFile("supabase/.temp/staging-verification.env")
 const url = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL)
@@ -65,12 +65,8 @@ try {
   })
   if (owner.error || owner.data.user?.id!==fixtureUserId) throw new Error("Auth fixture failed")
   fixtureUserId = owner.data.user.id
-  const company = await admin.rpc("provision_company_atomic", {
-    p_auth_user_id: owner.data.user.id,
-    p_company: { name: "Disposable browser verification", domain: `${id}.test`, slug: id },
-  })
-  if (company.error) throw new Error("Company fixture failed")
-  proof.tenantId=company.data.id;saveProof()
+  const tenantId = await provisionAcceptanceCompany(admin, fixtureUserId, id)
+  proof.tenantId=tenantId;saveProof()
   if ((await admin.from("users").update({must_change_password:true}).eq("auth_user_id",owner.data.user.id)).error) throw new Error("Required-password fixture failed")
 
   browser = await chromium.launch({ headless: true })
@@ -132,7 +128,7 @@ try {
   if(moduleGroup === "masters") {
     stage="accounting master complete CRUD, atomic receipts and global pages"
     const {verifyAccountingMasters}=await import("./verify-accounting-master-crud.mjs")
-    await verifyAccountingMasters(page,admin,company.data.id,appUrl)
+    await verifyAccountingMasters(page,admin,tenantId,appUrl)
     proof.results.push("verifyAccountingMasters");saveProof()
   }
   // Each group owns a fresh company; pristine ledger/expense/driver assertions stay meaningful.
@@ -140,159 +136,159 @@ try {
   if (moduleGroup === "vat_review") {
     stage="source-backed VAT review and adjusting journals"
     const {verifyVatReviewPosting}=await import("./verify-vat-review-posting.mjs")
-    await verifyVatReviewPosting(page,admin,company.data.id,appUrl)
+    await verifyVatReviewPosting(page,admin,tenantId,appUrl)
     proof.results.push("verifyVatReviewPosting"); saveProof()
   }
   // Payroll needs a fresh driver roster.
   if (moduleGroup === "payroll") {
     stage = "payroll preparation on a fresh tenant"
     const { verifyPayrollPreparation } = await import("./verify-payroll-preparation.mjs")
-    await verifyPayrollPreparation(page, admin, company.data.id, appUrl)
+    await verifyPayrollPreparation(page, admin, tenantId, appUrl)
     proof.results.push("verifyPayrollPreparation"); saveProof()
   }
   if (moduleGroup === "operations") {
     stage = "fleet and maintenance atomic lifecycle"
     const { verifyFleetOperations } = await import("./verify-fleet-operations.mjs")
-    await verifyFleetOperations(page, admin, company.data.id, appUrl)
+    await verifyFleetOperations(page, admin, tenantId, appUrl)
     proof.results.push("verifyFleetOperations"); saveProof()
   }
   if (moduleGroup === "drivers") {
     stage = "driver profile create, versioned changes, status and safe archive"
     const { verifyDriverProfileCrud } = await import("./verify-driver-profile-crud.mjs")
-    await verifyDriverProfileCrud(page, admin, company.data.id, appUrl)
+    await verifyDriverProfileCrud(page, admin, tenantId, appUrl)
     proof.results.push("verifyDriverProfileCrud"); saveProof()
   }
   if (moduleGroup === "drivers") {
     stage = "driver profile operational lifecycle"
     const { verifyDriverProfileOperations } = await import("./verify-local-driver-profile-operations.mjs")
-    await verifyDriverProfileOperations(page, admin, company.data.id, appUrl)
+    await verifyDriverProfileOperations(page, admin, tenantId, appUrl)
     proof.results.push("verifyDriverProfileOperations"); saveProof()
   }
   if (moduleGroup === "drivers") {
     stage="dated driver leave lifecycle and reviewed policy"
     const {verifyDriverLeaveLifecycle}=await import("./verify-driver-leave-lifecycle.mjs")
-    await verifyDriverLeaveLifecycle(page,admin,company.data.id,appUrl)
+    await verifyDriverLeaveLifecycle(page,admin,tenantId,appUrl)
     proof.results.push("verifyDriverLeaveLifecycle"); saveProof()
   }
   if (moduleGroup === "drivers") {
     stage = "driver evidence, retained history and physical card output"
     const { verifyDriverEvidence } = await import("./verify-driver-evidence.mjs")
-    await verifyDriverEvidence(page, admin, company.data.id, appUrl)
+    await verifyDriverEvidence(page, admin, tenantId, appUrl)
     proof.results.push("verifyDriverEvidence"); saveProof()
   }
   if (moduleGroup === "operations") {
     stage = "orders and platforms complete CRUD"
     const { verifyOrdersPlatforms } = await import("./verify-local-orders-platforms.mjs")
-    await verifyOrdersPlatforms(page, admin, company.data.id, appUrl)
+    await verifyOrdersPlatforms(page, admin, tenantId, appUrl)
     proof.results.push("verifyOrdersPlatforms"); saveProof()
   }
   if (moduleGroup === "access") {
     stage = "tenant invitation issuance, truthful delivery and revocation"
     const { verifyTenantInvitation } = await import("./verify-tenant-invitation.mjs")
-    await verifyTenantInvitation(page, admin, company.data.id, appUrl)
+    await verifyTenantInvitation(page, admin, tenantId, appUrl)
     proof.results.push("verifyTenantInvitation"); saveProof()
   }
   if (moduleGroup === "access") {
     stage = "user and role management"
     const { verifyUserRoleManagement } = await import("./verify-user-role-management.mjs")
-    await verifyUserRoleManagement(page, admin, company.data.id, appUrl)
+    await verifyUserRoleManagement(page, admin, tenantId, appUrl)
     proof.results.push("verifyUserRoleManagement"); saveProof()
   }
   if (moduleGroup === "access") {
     stage = "company settings, WPS and payroll references"
     const { verifySettingsCrud } = await import("./verify-settings-crud.mjs")
-    await verifySettingsCrud(page, admin, company.data.id, appUrl)
+    await verifySettingsCrud(page, admin, tenantId, appUrl)
     proof.results.push("verifySettingsCrud"); saveProof()
   }
   if (moduleGroup === "access") {
     stage = "pending expense corrections and reviewed approvals"
     const { verifyExpenseCorrections } = await import("./verify-expense-corrections.mjs")
-    await verifyExpenseCorrections(page, admin, company.data.id, appUrl)
+    await verifyExpenseCorrections(page, admin, tenantId, appUrl)
     proof.results.push("verifyExpenseCorrections"); saveProof()
   }
   if (moduleGroup === "finance") {
     stage = "invoice lifecycle and clean PDF hosted acceptance"
     const { verifyInvoiceCrud } = await import("./verify-local-invoices.mjs")
-    await verifyInvoiceCrud(page, admin, company.data.id, appUrl)
+    await verifyInvoiceCrud(page, admin, tenantId, appUrl)
     fs.copyFileSync("supabase/.temp/invoice-browser-print.pdf",path.join(evidenceDir,"invoice-browser-print.pdf"))
     proof.results.push("verifyInvoiceCrud"); saveProof()
   }
   if (moduleGroup === "finance") {
     stage = "journal CRUD and protected reversal hosted acceptance"
     const { verifyJournalCrud } = await import("./verify-local-journals.mjs")
-    await verifyJournalCrud(page, admin, company.data.id, appUrl)
+    await verifyJournalCrud(page, admin, tenantId, appUrl)
     proof.results.push("verifyJournalCrud"); saveProof()
   }
   if (moduleGroup === "finance") {
     stage = "financial statements, CSV and print"
     const { verifyFinancialStatements } = await import("./verify-financial-statements.mjs")
-    await verifyFinancialStatements(page, admin, company.data.id, appUrl)
+    await verifyFinancialStatements(page, admin, tenantId, appUrl)
     proof.results.push("verifyFinancialStatements"); saveProof()
   }
   if (moduleGroup === "finance") {
     stage = "accounting complete pages, pickers, receipts and exports"
     const { verifyAccountingPages } = await import("./verify-accounting-pages.mjs")
-    await verifyAccountingPages(page, admin, company.data.id, appUrl)
+    await verifyAccountingPages(page, admin, tenantId, appUrl)
     proof.results.push("verifyAccountingPages"); saveProof()
   }
   if (moduleGroup === "finance") {
     stage = "VAT complete CSV, printable outputs and retained snapshots"
     const { verifyVatReportOutputs } = await import("./verify-vat-report-outputs.mjs")
-    await verifyVatReportOutputs(page, admin, company.data.id, appUrl)
+    await verifyVatReportOutputs(page, admin, tenantId, appUrl)
     proof.results.push("verifyVatReportOutputs"); saveProof()
   }
   if (moduleGroup === "finance") {
     stage = "bank account CRUD"
     const { verifyBankCrud } = await import("./verify-local-banks.mjs")
-    await verifyBankCrud(page, admin, company.data.id, appUrl)
+    await verifyBankCrud(page, admin, tenantId, appUrl)
     proof.results.push("verifyBankCrud"); saveProof()
   }
   if (moduleGroup === "finance") {
     stage = "receivable lifecycle"
     const { verifyReceivableCrud } = await import("./verify-local-receivables.mjs")
-    await verifyReceivableCrud(page, admin, company.data.id, appUrl)
+    await verifyReceivableCrud(page, admin, tenantId, appUrl)
     proof.results.push("verifyReceivableCrud"); saveProof()
   }
   if (moduleGroup === "expenses") {
     stage = "full expense overview and approval lifecycle"
     const { verifyExpensesOverview } = await import("./verify-local-expenses.mjs")
-    await verifyExpensesOverview(page, admin, company.data.id, appUrl)
+    await verifyExpensesOverview(page, admin, tenantId, appUrl)
     proof.results.push("verifyExpensesOverview"); saveProof()
   }
   if (moduleGroup === "access") {
     stage = "applications versioned reviews and immutable history"
     const { verifyApplicationReviews } = await import("./verify-application-reviews.mjs")
-    await verifyApplicationReviews(page, admin, company.data.id, appUrl)
+    await verifyApplicationReviews(page, admin, tenantId, appUrl)
     proof.results.push("verifyApplicationReviews"); saveProof()
   }
   if (moduleGroup === "access") {
     stage = "approval inbox decisions"
     const { verifyApprovalsInbox } = await import("./verify-local-approvals.mjs")
-    await verifyApprovalsInbox(page, admin, company.data.id, appUrl)
+    await verifyApprovalsInbox(page, admin, tenantId, appUrl)
     proof.results.push("verifyApprovalsInbox"); saveProof()
   }
   if (moduleGroup === "audit_admin") {
     stage = "VAT complete totals and classifications"
     const { verifyVatPosition } = await import("./verify-local-vat-position.mjs")
-    await verifyVatPosition(page, admin, company.data.id, appUrl)
+    await verifyVatPosition(page, admin, tenantId, appUrl)
     proof.results.push("verifyVatPosition"); saveProof()
   }
   if (moduleGroup === "audit_admin") {
     stage = "reports generation, private Storage and signed downloads"
     const { verifyReportsLifecycle } = await import("./verify-reports-lifecycle.mjs")
-    await verifyReportsLifecycle(page, admin, company.data.id, appUrl)
+    await verifyReportsLifecycle(page, admin, tenantId, appUrl)
     proof.results.push("verifyReportsLifecycle"); saveProof()
   }
   if (moduleGroup === "audit_admin") {
     stage = "audit privacy, filtered export and failure recovery"
     const { verifyAuditPrivacy } = await import("./verify-audit-privacy.mjs")
-    await verifyAuditPrivacy(page, admin, company.data.id, appUrl, owner.data.user.id)
+    await verifyAuditPrivacy(page, admin, tenantId, appUrl, owner.data.user.id)
     proof.results.push("verifyAuditPrivacy"); saveProof()
   }
   if (moduleGroup === "audit_admin") {
     stage = "platform administrator global user lifecycle and protected boundaries"
     const { verifyPlatformAdminUsers } = await import("./verify-platform-admin-users.mjs")
-    await verifyPlatformAdminUsers(page, admin, company.data.id, appUrl, owner.data.user.id,{recordOwnedFixture:recordFixture})
+    await verifyPlatformAdminUsers(page, admin, tenantId, appUrl, owner.data.user.id,{recordOwnedFixture:recordFixture})
     proof.results.push("verifyPlatformAdminUsers"); saveProof()
   }
   if (moduleGroup === "audit_admin") {
